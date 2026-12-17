@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+
+const require = createRequire(import.meta.url);
+
+const phantom = require("./index.cjs");
+
+const SETTINGS ={ confidenceThreshold: 0.5, recentWindow: 3, capableHoldTurns: 2 };
+const body = (messages) => JSON.stringify({ model: "phantom", messages });
+
+test("a panic in the router reaches JavaScript as an Error, and the process carries on", () => {
+  const { Router } = require("./dist/panic-for-tests.node");
+  const router = new Router(SETTINGS);
+  assert.throws(() => router.route("panic", body([]), undefined), (error) => error instanceof Error && /test panic/.test(error.message));
+  assert.equal(router.route("openai_chat", body([{ role: "user", content: "hi" }]), undefined).tier, "standard");
+  assert.throws(() => new Router({ ...SETTINGS, recentWindow: 2 ** 32 - 1 }), /test panic/);
+});
+
+test("overlapping requests on one session apply in the order they were called", async () => {
+  const { selectAuto } = phantom;
+  const outOfMemory = [
+    { role: "user", content: "Fix the build" },
+    { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: '{"command":"make"}' } }] },
+    { role: "tool", tool_call_id: "c1", content: "fatal runtime error: out of memory" },
+  ];
+  const quiet = [{ role: "user", content: "hi" }];
+  for (let round = 0; round < 20; round++) {
+    const answers = await Promise.all([outOfMemory, quiet, quiet, quiet, quiet].map((messages) => selectAuto(messages, "openai_chat", `overlap-${round}`)));
+    assert.deepEqual(
+      answers.map((answer) => answer.source),
+      ["override", "capable_hold", "capable_hold", "fall_open", "fall_open"],
+    );
+  }
+});
+
+test("answers carry the four signals, and an override its reason", async () => {
+  const { selectAuto, scoreAuto } = phantom;
+  const call = (id, command) => ({ role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name: "bash", arguments: JSON.stringify({ command }) } }] });
+  const result = (id, content) => ({ role: "tool", tool_call_id: id, content });
+  const start = [{ role: "user", content: "Fix the build" }];
+  const outOfMemory = [...start, call("c1", "make"), result("c1", "fatal runtime error: out of memory")];
+
+  const moved = await selectAuto(outOfMemory, "openai_chat", "signals");
+  assert.equal(moved.override, "critical_error");
+  assert.deepEqual(moved.signals, { severity: 1, spinning: 0, exploring: 0, productionIntensity: 0 });
+  const held = await selectAuto(start, "openai_chat", "signals");
+  assert.deepEqual(held, { tier: "frontier", source: "capable_hold" });
+
+  const edited = [...start, call("c1", "sed -i 's/a/b/' src/app.ts"), result("c1", "")];
+  const scored = await selectAuto(edited, "openai_chat");
+  assert.equal(scored.source, "dimensions");
+  assert.deepEqual(scored.signals, { severity: 0, spinning: 0, exploring: 0, productionIntensity: 1 });
+  assert.equal(scored.override, undefined);
+  assert.deepEqual(await scoreAuto(edited, "openai_chat"), { score: -scored.confidence, source: "dimensions", signals: scored.signals });
+
+  const compacted = [{ role: "user", content: "This session is being continued from a previous conversation that ran out of context." }];
+  assert.equal((await scoreAuto(compacted, "openai_chat")).override, "compaction");
+  assert.deepEqual((await selectAuto(start, "openai_chat")).signals, { severity: 0, spinning: 0, exploring: 0, productionIntensity: 0 });
+
+  const soft = [...start, call("c1", "npm test"), result("c1", "Process exited with code 1")];
+  assert.equal((await scoreAuto(soft, "openai_chat")).signals.severity, 0.3);
+  const hard = [...start, call("c1", "python x.py"), result("c1", "Traceback (most recent call last):\nValueError: bad")];
+  assert.equal((await scoreAuto(hard, "openai_chat")).signals.severity, 0.7);
+});
+
+test("selectAutoWithHold takes the hold in and gives the new one back", async () => {
+  const { selectAutoWithHold } = phantom;
+  const outOfMemory = [
+    { role: "user", content: "Fix the build" },
+    { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: '{"command":"make"}' } }] },
+    { role: "tool", tool_call_id: "c1", content: "fatal runtime error: out of memory \ud83d" },
+  ];
+  const quiet = [{ role: "user", content: "hi" }];
+
+  const moved = await selectAutoWithHold(outOfMemory, "openai_chat", 0);
+  assert.deepEqual(
+    { tier: moved.tier, source: moved.source, override: moved.override, heldRequests: moved.heldRequests },
+    { tier: "frontier", source: "override", override: "critical_error", heldRequests: 2 },
+  );
+  assert.equal((await selectAutoWithHold(outOfMemory, "openai_chat", 0, "strict")).heldRequests, 8);
+
+  assert.deepEqual(await selectAutoWithHold(quiet, "openai_chat", moved.heldRequests), { tier: "frontier", source: "capable_hold", heldRequests: 1 });
+  assert.deepEqual(await selectAutoWithHold(quiet, "openai_chat", 1), { tier: "frontier", source: "capable_hold", heldRequests: 0 });
+  const scored = await selectAutoWithHold(quiet, "openai_chat", 0);
+  assert.equal(scored.source, "fall_open");
+  assert.equal(scored.heldRequests, 0);
+
+  await assert.rejects(selectAutoWithHold(quiet, "openai_chat", -1), /heldRequests/);
+  await assert.rejects(selectAutoWithHold(quiet, "openai_chat", 1.5), /heldRequests/);
+});
+
+test("a message cut in the middle of an emoji still routes", async () => {
+  const cut = [
+    { role: "user", content: "Fix the build \ud83d" },
+    { role: "assistant", content: null, tool_calls: [{ id: "c", type: "function", function: { name: "bash", arguments: '{"command":"make \\ud83d"}' } }] },
+    { role: "tool", tool_call_id: "c", content: "fatal runtime error: out of memory \ud83d" },
+  ];
+  const { tier, source } = await phantom.selectAuto(cut, "openai_chat", "cut");
+  assert.deepEqual({ tier, source }, { tier: "frontier", source: "override" });
+  const { score } = await phantom.scoreAuto(cut, "openai_chat");
+  assert.equal(score, null);
+  const anthropic = [{ role: "user", content: [{ type: "text", text: "\udc00 half" }] }];
+  assert.equal((await phantom.selectAuto(anthropic, "anthropic_messages")).tier, "standard");
+});
+
+test("useAddon takes the add-on from the caller, and refuses anything that is not one", async () => {
+  delete require.cache[require.resolve("./index.cjs")];
+  const fresh = require("./index.cjs");
+  assert.throws(() => fresh.useAddon({}), /needs the router add-on/);
+  assert.throws(() => fresh.useAddon(undefined), /needs the router add-on/);
+
+  const real = require("./dist/phantom-router.node");
+  let built = 0;
+  class Counting {
+    constructor(settings) {
+      built++;
+      this.inner = new real.Router(settings);
+    }
+    route(...args) {
+      return this.inner.route(...args);
+    }
+  }
+  fresh.useAddon({ Router: Counting });
+  const answer = await fresh.selectAuto([{ role: "user", content: "hi" }], "openai_chat");
+  assert.equal(answer.tier, "standard");
+  assert.equal(built, 1);
+});

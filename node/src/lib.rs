@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Node.js add-on: exposes `phantom_router::Router` to JavaScript as the
+//! class `Router`. routers/phantom/router/index.cjs is its only caller.
+//!
+//! Calls are synchronous. A route call reads the body, scores it and returns,
+//! with no model call and no waiting, so a thread pool would add nothing.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use napi::{Error, Result};
+use napi_derive::napi;
+use phantom_router::{Decision, Format, Settings};
+
+#[napi(object)]
+pub struct RouterSettings {
+    pub confidence_threshold: f64,
+    pub recent_window: u32,
+    pub capable_hold_turns: u32,
+}
+
+#[napi(object)]
+pub struct RouteDecision {
+    pub tier: String,
+    pub source: String,
+    pub confidence: Option<f64>,
+    pub threshold: Option<f64>,
+    pub signals: Option<RouteSignals>,
+    #[napi(js_name = "override")]
+    pub override_reason: Option<String>,
+}
+
+#[napi(object)]
+pub struct RouteDecisionWithHold {
+    pub tier: String,
+    pub source: String,
+    pub confidence: Option<f64>,
+    pub threshold: Option<f64>,
+    pub signals: Option<RouteSignals>,
+    #[napi(js_name = "override")]
+    pub override_reason: Option<String>,
+    pub held_requests: u32,
+}
+
+#[napi(object)]
+pub struct RouteSignals {
+    pub severity: f64,
+    pub spinning: f64,
+    pub exploring: f64,
+    pub production_intensity: f64,
+}
+
+#[napi]
+pub struct Router {
+    inner: phantom_router::Router,
+}
+
+#[napi]
+impl Router {
+    #[napi(constructor)]
+    pub fn new(settings: RouterSettings) -> Result<Self> {
+        without_panics(|| {
+            #[cfg(feature = "panic-for-tests")]
+            if settings.recent_window == u32::MAX {
+                panic!("a test panic");
+            }
+            let inner = phantom_router::Router::new(Settings {
+                confidence_threshold: settings.confidence_threshold,
+                recent_window: settings.recent_window as usize,
+                capable_hold_turns: settings.capable_hold_turns,
+            })
+            .map_err(Error::from_reason)?;
+            Ok(Self { inner })
+        })
+    }
+
+    #[napi]
+    pub fn route(
+        &mut self,
+        format: String,
+        body_json: String,
+        session_id: Option<String>,
+    ) -> Result<RouteDecision> {
+        without_panics(|| {
+            let (format, body) = read_request(&format, &body_json)?;
+            let decision = self
+                .inner
+                .route_request(format, &body, session_id.as_deref())
+                .map_err(|error| Error::from_reason(error.to_string()))?;
+            Ok(route_decision(decision))
+        })
+    }
+
+    #[napi]
+    pub fn route_with_hold(
+        &self,
+        format: String,
+        body_json: String,
+        held_requests: u32,
+    ) -> Result<RouteDecisionWithHold> {
+        without_panics(|| {
+            let (format, body) = read_request(&format, &body_json)?;
+            let (decision, held_requests) = self
+                .inner
+                .route_with_hold(format, &body, held_requests)
+                .map_err(|error| Error::from_reason(error.to_string()))?;
+            let decision = route_decision(decision);
+            Ok(RouteDecisionWithHold {
+                tier: decision.tier,
+                source: decision.source,
+                confidence: decision.confidence,
+                threshold: decision.threshold,
+                signals: decision.signals,
+                override_reason: decision.override_reason,
+                held_requests,
+            })
+        })
+    }
+}
+
+fn read_request(format: &str, body_json: &str) -> Result<(Format, serde_json::Value)> {
+    #[cfg(feature = "panic-for-tests")]
+    if format == "panic" {
+        panic!("a test panic");
+    }
+    let format = Format::from_name(format)
+        .ok_or_else(|| Error::from_reason(format!("Unknown request format {format:?}")))?;
+    let body = serde_json::from_str(body_json).map_err(|error| Error::from_reason(error.to_string()))?;
+    Ok((format, body))
+}
+
+fn route_decision(decision: Decision) -> RouteDecision {
+    RouteDecision {
+        tier: decision.tier.as_str().to_string(),
+        source: decision.source.as_str().to_string(),
+        confidence: decision.confidence,
+        threshold: decision.threshold,
+        signals: decision.signals.map(|signals| RouteSignals {
+            severity: as_written(signals.severity),
+            spinning: signals.spinning,
+            exploring: signals.exploring,
+            production_intensity: signals.production_intensity,
+        }),
+        override_reason: decision
+            .override_reason
+            .map(|reason| reason.as_str().to_string()),
+    }
+}
+
+fn without_panics<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|panic| {
+        let message = panic
+            .downcast_ref::<&str>()
+            .map(|text| text.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        Err(Error::from_reason(format!(
+            "Phantom's router panicked: {message}"
+        )))
+    })
+}
+
+fn as_written(value: f64) -> f64 {
+    (value as f32).to_string().parse().unwrap_or(value)
+}

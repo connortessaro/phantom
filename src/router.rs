@@ -1,0 +1,502 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+//
+// Modified by Phantom: written from three Switchyard files, keeping their
+// rules and order.
+// - crates/libsy/src/algorithms/stage.rs: `StageRouterConfig::new` defaults,
+//   the threshold and hold checks in `build_stage_route`, and `FallOpen`.
+// - crates/libsy/src/algorithms/util/stage.rs: `StageClassifier`'s hold rules
+//   (`consume_hold`, `set_hold`, and its `process` and `score` methods).
+// - crates/libsy/src/algorithms/fall_through.rs: one state per session id and
+//   the one-hour expiry (`session_state`).
+// Switchyard runs these as an async cascade of processors and classifiers
+// over a string-keyed state map, with model calls, judges, notes and metrics.
+// Here they are one plain function over one number per session (the requests
+// left on hold), with no tokio. The sessions live in a moka cache instead of
+// Switchyard's map and hourly sweep (`remove_inactive_sessions`): a session
+// unused for an hour is gone at its next request, and the cache keeps at most
+// `MAX_SESSIONS`. Switchyard also remembered each session's last tier to clear
+// or rearm the hold on a switch; with Phantom's settings that never changed an
+// answer, so it is gone.
+
+//! The router: one request in, one tier out.
+//!
+//! For each request it:
+//! 1. looks up how many more requests the session holds on Frontier,
+//! 2. if any, uses one up and answers Frontier,
+//! 3. otherwise reads the tool signals and scores them (`scoring.rs`),
+//! 4. falls back to Standard when nothing decided,
+//! 5. and starts a new hold when the request moved up.
+
+use std::time::Duration;
+
+use moka::sync::Cache;
+use serde_json::Value;
+
+use crate::conversation::{Conversation, Format};
+use crate::decode::{DecodeError, decode};
+use crate::scoring::{DecisionSource, OverrideReason, PickOutcome, Signals, Tier, pick_tier};
+use crate::tool_signals::ToolSignals;
+
+/// Matches Switchyard's `SESSION_STATE_TTL`.
+const SESSION_TTL: Duration = Duration::from_secs(60 * 60);
+const MAX_SESSIONS: u64 = 10_000;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    pub confidence_threshold: f64,
+    pub recent_window: usize,
+    pub capable_hold_turns: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Decision {
+    pub tier: Tier,
+    pub source: DecisionSource,
+    pub confidence: Option<f64>,
+    pub threshold: Option<f64>,
+    pub signals: Option<Signals>,
+    pub override_reason: Option<OverrideReason>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum RouteError {
+    Decode(DecodeError),
+    InvalidSessionId,
+}
+
+impl std::fmt::Display for RouteError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Decode(error) => write!(formatter, "{error}"),
+            Self::InvalidSessionId => {
+                formatter.write_str("the session id holds a control character")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RouteError {}
+
+pub struct Router {
+    settings: Settings,
+    held_requests_by_session: Cache<String, u32>,
+}
+
+impl Router {
+    pub fn new(settings: Settings) -> Result<Self, String> {
+        Self::with_session_limits(settings, SESSION_TTL, MAX_SESSIONS)
+    }
+
+    fn with_session_limits(
+        settings: Settings,
+        session_ttl: Duration,
+        max_sessions: u64,
+    ) -> Result<Self, String> {
+        if !(0.0..=1.0).contains(&settings.confidence_threshold) {
+            return Err(format!(
+                "confidence_threshold must be between 0 and 1, got {}",
+                settings.confidence_threshold
+            ));
+        }
+        Ok(Self {
+            settings,
+            held_requests_by_session: Cache::builder()
+                .time_to_idle(session_ttl)
+                .max_capacity(max_sessions)
+                .build(),
+        })
+    }
+
+    pub fn route_request(
+        &mut self,
+        format: Format,
+        body: &Value,
+        session_id: Option<&str>,
+    ) -> Result<Decision, RouteError> {
+        let conversation = decode(format, body).map_err(RouteError::Decode)?;
+        let session = session_key(session_id)?;
+        Ok(self.route(&conversation, session))
+    }
+
+    pub fn route_with_hold(
+        &self,
+        format: Format,
+        body: &Value,
+        held_requests: u32,
+    ) -> Result<(Decision, u32), RouteError> {
+        let conversation = decode(format, body).map_err(RouteError::Decode)?;
+        let mut held = held_requests;
+        let decision = decide(&self.settings, &mut held, &conversation);
+        Ok((decision, held))
+    }
+
+    fn route(&mut self, conversation: &Conversation, session_id: Option<&str>) -> Decision {
+        let Some(id) = session_id else {
+            return decide(&self.settings, &mut 0, conversation);
+        };
+        let mut held_requests = self.held_requests_by_session.get(id).unwrap_or(0);
+        let decision = decide(&self.settings, &mut held_requests, conversation);
+        if held_requests > 0 {
+            self.held_requests_by_session
+                .insert(id.to_string(), held_requests);
+        } else {
+            self.held_requests_by_session.invalidate(id);
+        }
+        decision
+    }
+}
+
+fn session_key(raw: Option<&str>) -> Result<Option<&str>, RouteError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if raw
+        .bytes()
+        .any(|byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f)
+    {
+        return Err(RouteError::InvalidSessionId);
+    }
+    if !raw.is_ascii() {
+        return Ok(None);
+    }
+    let trimmed = raw.trim();
+    Ok((!trimmed.is_empty()).then_some(trimmed))
+}
+
+fn decide(settings: &Settings, held_requests: &mut u32, conversation: &Conversation) -> Decision {
+    if *held_requests > 0 {
+        *held_requests -= 1;
+        return Decision {
+            tier: Tier::Frontier,
+            source: DecisionSource::HeldOnFrontier,
+            confidence: None,
+            threshold: None,
+            signals: None,
+            override_reason: None,
+        };
+    }
+    let tool_signals = ToolSignals::from_conversation(conversation, settings.recent_window);
+    let signals = Signals::from_tool_signals(&tool_signals);
+    let threshold = settings.confidence_threshold;
+    let decision = match pick_tier(&tool_signals, &signals, threshold) {
+        PickOutcome::Override(reason) => Decision {
+            tier: Tier::Frontier,
+            source: DecisionSource::Override,
+            confidence: None,
+            threshold: None,
+            signals: Some(signals),
+            override_reason: Some(reason),
+        },
+        PickOutcome::Scored { tier, confidence } => Decision {
+            tier,
+            source: DecisionSource::Dimensions,
+            confidence: Some(confidence),
+            threshold: Some(threshold),
+            signals: Some(signals),
+            override_reason: None,
+        },
+        PickOutcome::Undecided => Decision {
+            tier: Tier::Standard,
+            source: DecisionSource::FallOpen,
+            confidence: None,
+            threshold: None,
+            signals: Some(signals),
+            override_reason: None,
+        },
+    };
+    if decision.tier == Tier::Frontier {
+        *held_requests = settings.capable_hold_turns;
+    }
+    decision
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conversation::{ContentBlock, Message, Role, ToolCall, ToolResult};
+    use serde_json::json;
+
+    const BALANCED: Settings = Settings {
+        confidence_threshold: 0.5,
+        recent_window: 3,
+        capable_hold_turns: 2,
+    };
+
+    fn call(id: &str) -> Message {
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolCall(ToolCall {
+                id: id.to_string(),
+                name: "bash".to_string(),
+                arguments: json!({}),
+            })],
+        }
+    }
+
+    fn result(id: &str, text: &str) -> Message {
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult(ToolResult {
+                tool_call_id: id.to_string(),
+                content: vec![ContentBlock::Text {
+                    text: text.to_string(),
+                }],
+                is_error: None,
+            })],
+        }
+    }
+
+    fn conversation(messages: Vec<Message>) -> Conversation {
+        Conversation {
+            messages,
+            ..Conversation::default()
+        }
+    }
+
+    fn critical() -> Conversation {
+        conversation(vec![
+            Message::text(Role::User, "Fix the build"),
+            call("c1"),
+            result("c1", "out of memory"),
+        ])
+    }
+
+    fn quiet() -> Conversation {
+        conversation(vec![Message::text(Role::User, "Fix the build")])
+    }
+
+    fn sources(
+        router: &mut Router,
+        session: Option<&str>,
+        requests: &[Conversation],
+    ) -> Vec<&'static str> {
+        requests
+            .iter()
+            .map(|request| router.route(request, session).source.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_new_request_with_no_tool_activity_falls_open_to_standard() {
+        let mut router = Router::new(BALANCED).unwrap();
+        let decision = router.route(&quiet(), None);
+        assert_eq!(decision.tier, Tier::Standard);
+        assert_eq!(decision.source, DecisionSource::FallOpen);
+    }
+
+    #[test]
+    fn a_move_up_holds_frontier_for_two_more_requests() {
+        let mut router = Router::new(BALANCED).unwrap();
+        let requests = [critical(), quiet(), quiet(), quiet()];
+        assert_eq!(
+            sources(&mut router, Some("s"), &requests),
+            ["override", "capable_hold", "capable_hold", "fall_open"]
+        );
+    }
+
+    #[test]
+    fn a_hold_of_zero_holds_nothing() {
+        let settings = Settings {
+            capable_hold_turns: 0,
+            ..BALANCED
+        };
+        let mut router = Router::new(settings).unwrap();
+        assert_eq!(
+            sources(&mut router, Some("s"), &[critical(), quiet()]),
+            ["override", "fall_open"]
+        );
+    }
+
+    #[test]
+    fn without_a_session_nothing_is_held() {
+        let mut router = Router::new(BALANCED).unwrap();
+        assert_eq!(
+            sources(&mut router, None, &[critical(), quiet()]),
+            ["override", "fall_open"]
+        );
+    }
+
+    #[test]
+    fn sessions_do_not_share_state() {
+        let mut router = Router::new(BALANCED).unwrap();
+        sources(&mut router, Some("a"), &[critical()]);
+        assert_eq!(sources(&mut router, Some("b"), &[quiet()]), ["fall_open"]);
+        assert_eq!(
+            sources(&mut router, Some("a"), &[quiet()]),
+            ["capable_hold"]
+        );
+    }
+
+    #[test]
+    fn a_dimensions_decision_carries_its_confidence_and_threshold() {
+        let settings = Settings {
+            confidence_threshold: 0.2,
+            ..BALANCED
+        };
+        let mut router = Router::new(settings).unwrap();
+        let hard_error = conversation(vec![
+            Message::text(Role::User, "Fix the build"),
+            call("c1"),
+            result("c1", "Traceback (most recent call last):\nError"),
+        ]);
+        let decision = router.route(&hard_error, None);
+        assert_eq!(decision.tier, Tier::Frontier);
+        assert_eq!(decision.source, DecisionSource::Dimensions);
+        assert_eq!(decision.threshold, Some(0.2));
+        assert!(
+            decision
+                .confidence
+                .is_some_and(|confidence| confidence > 0.2)
+        );
+    }
+
+    #[test]
+    fn a_decision_names_its_override_and_carries_the_signals_it_weighed() {
+        let mut router = Router::new(BALANCED).unwrap();
+        let moved = router.route(&critical(), Some("s"));
+        assert_eq!(moved.override_reason, Some(OverrideReason::CriticalError));
+        assert_eq!(moved.signals.map(|signals| signals.severity), Some(1.0));
+        let held = router.route(&quiet(), Some("s"));
+        assert_eq!((held.signals, held.override_reason), (None, None));
+    }
+
+    #[test]
+    fn a_threshold_outside_zero_to_one_is_refused() {
+        for threshold in [-0.1, 1.1, f64::NAN] {
+            let settings = Settings {
+                confidence_threshold: threshold,
+                ..BALANCED
+            };
+            assert!(Router::new(settings).is_err());
+        }
+    }
+
+    fn sessions_kept(router: &Router) -> u64 {
+        router.held_requests_by_session.run_pending_tasks();
+        router.held_requests_by_session.entry_count()
+    }
+
+    #[test]
+    fn a_session_left_idle_past_its_ttl_starts_over() {
+        let ttl = Duration::from_millis(200);
+        let mut router = Router::with_session_limits(BALANCED, ttl, 100).unwrap();
+        router.route(&critical(), Some("s"));
+        std::thread::sleep(ttl * 2);
+        assert_eq!(sources(&mut router, Some("s"), &[quiet()]), ["fall_open"]);
+    }
+
+    #[test]
+    fn a_session_in_use_keeps_its_hold_past_its_ttl() {
+        let settings = Settings {
+            capable_hold_turns: 8,
+            ..BALANCED
+        };
+        let ttl = Duration::from_millis(500);
+        let mut router = Router::with_session_limits(settings, ttl, 100).unwrap();
+        router.route(&critical(), Some("s"));
+        for _ in 0..8 {
+            std::thread::sleep(ttl / 5);
+            assert_eq!(
+                sources(&mut router, Some("s"), &[quiet()]),
+                ["capable_hold"]
+            );
+        }
+    }
+
+    #[test]
+    fn the_router_keeps_no_more_sessions_than_its_capacity() {
+        let mut router =
+            Router::with_session_limits(BALANCED, Duration::from_secs(60), 10).unwrap();
+        for session in 0..50 {
+            router.route(&critical(), Some(&session.to_string()));
+        }
+        assert!((1..=10).contains(&sessions_kept(&router)));
+    }
+
+    #[test]
+    fn a_session_with_no_hold_left_is_not_kept() {
+        let mut router = Router::new(BALANCED).unwrap();
+        sources(&mut router, Some("quiet"), &[quiet()]);
+        assert_eq!(sessions_kept(&router), 0);
+        sources(&mut router, Some("s"), &[critical()]);
+        assert_eq!(sessions_kept(&router), 1);
+        sources(&mut router, Some("s"), &[quiet(), quiet()]);
+        assert_eq!(sessions_kept(&router), 0);
+    }
+
+    fn chat_body(messages: Value) -> Value {
+        json!({ "model": "phantom", "messages": messages })
+    }
+
+    fn critical_body() -> Value {
+        chat_body(json!([
+            { "role": "user", "content": "Fix the build" },
+            { "role": "assistant", "content": null, "tool_calls": [
+                { "id": "c1", "type": "function", "function": { "name": "bash", "arguments": "{}" } }
+            ] },
+            { "role": "tool", "tool_call_id": "c1", "content": "out of memory" }
+        ]))
+    }
+
+    fn quiet_body() -> Value {
+        chat_body(json!([{ "role": "user", "content": "Fix the build" }]))
+    }
+
+    #[test]
+    fn route_with_hold_starts_the_configured_hold_on_a_move_up() {
+        let router = Router::new(BALANCED).unwrap();
+        let (decision, held) = router
+            .route_with_hold(Format::OpenAiChat, &critical_body(), 0)
+            .unwrap();
+        assert_eq!(decision.source, DecisionSource::Override);
+        assert_eq!(held, BALANCED.capable_hold_turns);
+    }
+
+    #[test]
+    fn route_with_hold_keeps_a_held_request_on_frontier_and_uses_one_up() {
+        let router = Router::new(BALANCED).unwrap();
+        let (decision, held) = router
+            .route_with_hold(Format::OpenAiChat, &quiet_body(), 2)
+            .unwrap();
+        assert_eq!(decision.tier, Tier::Frontier);
+        assert_eq!(decision.source, DecisionSource::HeldOnFrontier);
+        assert_eq!(held, 1);
+    }
+
+    #[test]
+    fn route_with_hold_scores_normally_with_no_hold() {
+        let router = Router::new(BALANCED).unwrap();
+        let (decision, held) = router
+            .route_with_hold(Format::OpenAiChat, &quiet_body(), 0)
+            .unwrap();
+        assert_eq!(decision.source, DecisionSource::FallOpen);
+        assert_eq!(held, 0);
+    }
+
+    #[test]
+    fn route_with_hold_leaves_the_sessions_alone() {
+        let mut router = Router::new(BALANCED).unwrap();
+        router
+            .route_with_hold(Format::OpenAiChat, &critical_body(), 0)
+            .unwrap();
+        assert_eq!(sessions_kept(&router), 0);
+        assert_eq!(sources(&mut router, Some("s"), &[quiet()]), ["fall_open"]);
+    }
+
+    #[test]
+    fn route_with_hold_refuses_a_body_it_cannot_read() {
+        let router = Router::new(BALANCED).unwrap();
+        let refused = router.route_with_hold(Format::OpenAiChat, &json!({ "messages": 3 }), 2);
+        assert!(matches!(refused, Err(RouteError::Decode(_))));
+    }
+
+    #[test]
+    fn session_ids_follow_the_header_rules() {
+        assert_eq!(session_key(None), Ok(None));
+        assert_eq!(session_key(Some("  abc ")), Ok(Some("abc")));
+        assert_eq!(session_key(Some("   ")), Ok(None));
+        assert_eq!(session_key(Some("caf\u{e9}")), Ok(None));
+        assert_eq!(session_key(Some("a\nb")), Err(RouteError::InvalidSessionId));
+    }
+}
