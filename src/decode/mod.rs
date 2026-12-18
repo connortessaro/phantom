@@ -26,7 +26,7 @@ use std::fmt;
 use serde_json::{Map, Value};
 
 use crate::compaction::has_compaction;
-use crate::conversation::{Conversation, Format};
+use crate::conversation::{ContentBlock, Conversation, Format};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodeError {
@@ -109,8 +109,7 @@ fn is_known_role_name(name: &str) -> bool {
     )
 }
 
-fn text_from_blocks(content: &[crate::conversation::ContentBlock], separator: &str) -> String {
-    use crate::conversation::ContentBlock;
+fn text_from_blocks(content: &[ContentBlock], separator: &str) -> String {
     content
         .iter()
         .filter_map(|block| match block {

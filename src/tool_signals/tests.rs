@@ -11,6 +11,8 @@ use super::*;
 use crate::conversation::{Format, Message, ToolResult};
 use serde_json::json;
 
+use crate::scoring::{PickOutcome, Signals, Tier, pick_tier};
+
 const WINDOW: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 
 fn window(size: usize) -> NonZeroUsize {
@@ -527,8 +529,6 @@ fn extract_responses_api_tool_results() {
 
 #[test]
 fn responses_builtin_tool_failures_escalate() {
-    use crate::scoring::{PickOutcome, Signals, Tier, pick_tier};
-
     let mut cases = Vec::new();
     for (status, output) in [
         (
