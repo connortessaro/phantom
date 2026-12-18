@@ -11,7 +11,13 @@ use super::*;
 use crate::conversation::{Format, Message, Role, ToolResult};
 use serde_json::json;
 
-const WINDOW: usize = 3;
+use crate::scoring::{PickOutcome, Signals, Tier, pick_tier};
+
+const WINDOW: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+
+fn window(size: usize) -> NonZeroUsize {
+    NonZeroUsize::new(size).expect("a window of at least one")
+}
 
 fn with_messages(messages: Vec<Message>) -> Conversation {
     let mut conversation = Conversation {
@@ -147,14 +153,14 @@ fn structured_tool_failures_feed_error_and_recovery_signals() {
         };
         result.is_error = Some(true);
         let mut request = with_messages(vec![result_text("5 passed in 0.12s"), failed.clone()]);
-        let signals = ToolSignals::from_conversation(&request, 3);
+        let signals = ToolSignals::from_conversation(&request, window(3));
         assert_eq!(signals.severity, HARD);
         assert!(!signals.repeated_failure);
 
         request.messages.push(failed);
-        assert!(ToolSignals::from_conversation(&request, 3).repeated_failure);
+        assert!(ToolSignals::from_conversation(&request, window(3)).repeated_failure);
         request.messages.push(result_text("5 passed in 0.12s"));
-        let recovered = ToolSignals::from_conversation(&request, 1);
+        let recovered = ToolSignals::from_conversation(&request, window(1));
         assert_eq!(recovered.severity, 0.0);
         assert!(!recovered.repeated_failure);
     }
@@ -359,9 +365,9 @@ fn shell_reads_are_ignored_but_keep_their_window_slot() {
                 result_text("Traceback (most recent call last):"),
             ],
         );
-        let signal = ToolSignals::from_conversation(&request, 2);
+        let signal = ToolSignals::from_conversation(&request, window(2));
         assert_eq!(signal.severity, HARD, "{command}");
-        let signal = ToolSignals::from_conversation(&request, 1);
+        let signal = ToolSignals::from_conversation(&request, window(1));
         assert_eq!(signal.severity, 0.0, "{command}");
     }
 }
@@ -480,8 +486,14 @@ fn severity_is_windowed_over_recent_results() {
         result_text("ok"),
         result_text("ok"),
     ]);
-    assert_eq!(ToolSignals::from_conversation(&request, 3).severity, HARD);
-    assert_eq!(ToolSignals::from_conversation(&request, 1).severity, 0.0);
+    assert_eq!(
+        ToolSignals::from_conversation(&request, window(3)).severity,
+        HARD
+    );
+    assert_eq!(
+        ToolSignals::from_conversation(&request, window(1)).severity,
+        0.0
+    );
 }
 
 #[test]
@@ -583,8 +595,6 @@ fn extract_responses_api_tool_results() {
 
 #[test]
 fn responses_builtin_tool_failures_escalate() {
-    use crate::scoring::{PickOutcome, Signals, Tier, pick_tier};
-
     let mut cases = Vec::new();
     for (status, output) in [
         (
@@ -644,7 +654,7 @@ fn responses_builtin_tool_failures_escalate() {
     let responses_signals = |input: &[Value]| {
         let body = json!({ "input": input });
         let conversation = crate::decode::decode(Format::OpenAiResponses, &body).unwrap();
-        ToolSignals::from_conversation(&conversation, 3)
+        ToolSignals::from_conversation(&conversation, window(3))
     };
     for (raw, severity) in cases {
         let is_error = severity >= HARD;
@@ -781,11 +791,11 @@ fn recent_window_size_is_caller_overridable() {
         call_named("Edit"),
         result_text("ok"),
     ]);
-    let narrow = ToolSignals::from_conversation(&request, 3);
+    let narrow = ToolSignals::from_conversation(&request, window(3));
     assert_eq!(narrow.recent_write_count, 2);
     assert_eq!(narrow.recent_edit_count, 1);
 
-    let wide = ToolSignals::from_conversation(&request, 6);
+    let wide = ToolSignals::from_conversation(&request, window(6));
     assert_eq!(wide.recent_write_count, 5);
     assert_eq!(wide.recent_edit_count, 1);
 }
@@ -1169,5 +1179,15 @@ fn fetched_page_text_does_not_count_as_a_failure() {
     assert_eq!(
         ToolSignals::from_conversation(&request, WINDOW).severity,
         CRITICAL
+    );
+}
+
+#[test]
+fn fetched_page_that_names_a_nonzero_exit_status_counts_in_full() {
+    let page = "Traceback (most recent call last):\nError: command failed with exit code 2";
+    let request = call_with_result(call_named("web_fetch"), result_text(page));
+    assert_eq!(
+        ToolSignals::from_conversation(&request, WINDOW).severity,
+        HARD
     );
 }

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Node.js add-on: exposes `phantom_router::Router` to JavaScript as the
-//! class `Router`. routers/phantom/router/index.cjs is its only caller.
+//! class `Router`. `index.cjs` at the repository root is its only caller outside
+//! the tests.
 //!
 //! Calls are synchronous. A route call reads the body, scores it and returns,
 //! with no model call and no waiting, so a thread pool would add nothing.
 
+use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use napi::{Error, Result};
@@ -64,12 +66,14 @@ impl Router {
             if settings.recent_window == u32::MAX {
                 panic!("a test panic");
             }
+            let recent_window = NonZeroUsize::new(settings.recent_window as usize)
+                .ok_or_else(|| Error::from_reason("recent_window must be 1 or more"))?;
             let inner = phantom_router::Router::new(Settings {
                 confidence_threshold: settings.confidence_threshold,
-                recent_window: settings.recent_window as usize,
+                recent_window,
                 capable_hold_turns: settings.capable_hold_turns,
             })
-            .map_err(Error::from_reason)?;
+            .map_err(|error| Error::from_reason(error.to_string()))?;
             Ok(Self { inner })
         })
     }

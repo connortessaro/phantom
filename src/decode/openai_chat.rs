@@ -291,7 +291,12 @@ mod tests {
 
     #[test]
     fn an_unknown_role_is_rejected_and_a_bad_messages_field_too() {
-        assert!(decode(&json!({"messages": [{"role": "robot", "content": "hi"}]})).is_err());
+        let robot = decode(&json!({"messages": [{"role": "robot", "content": "hi"}]})).unwrap_err();
+        assert_eq!(
+            robot.to_string(),
+            "Invalid value: \"robot\". Supported message roles are system, developer, user, \
+             assistant, tool, function. at $.messages[0].role"
+        );
         assert!(decode(&json!({"messages": "hi"})).is_err());
         assert!(decode(&json!("hi")).is_err());
         assert!(decode(&json!({"messages": [{"role": "function", "content": "hi"}]})).is_ok());

@@ -17,6 +17,14 @@ test("a panic in the router reaches JavaScript as an Error, and the process carr
   assert.throws(() => new Router({ ...SETTINGS, recentWindow: 2 ** 32 - 1 }), /test panic/);
 });
 
+test("the add-on refuses a window of zero and a threshold outside 0 to 1", () => {
+  const { Router } = require("./dist/phantom-router.node");
+  assert.throws(() => new Router({ ...SETTINGS, recentWindow: 0 }), /recent_window must be 1 or more/);
+  assert.throws(() => new Router({ ...SETTINGS, confidenceThreshold: 1.5 }), /confidence_threshold must be between 0 and 1, got 1.5/);
+  const narrowest = new Router({ ...SETTINGS, recentWindow: 1 });
+  assert.equal(narrowest.route("openai_chat", body([{ role: "user", content: "hi" }]), undefined).tier, "standard");
+});
+
 test("overlapping requests on one session apply in the order they were called", async () => {
   const { selectAuto } = phantom;
   const outOfMemory = [
@@ -88,6 +96,23 @@ test("selectAutoWithHold takes the hold in and gives the new one back", async ()
 
   await assert.rejects(selectAutoWithHold(quiet, "openai_chat", -1), /heldRequests/);
   await assert.rejects(selectAutoWithHold(quiet, "openai_chat", 1.5), /heldRequests/);
+});
+
+test("a preset must be one of the three by name, and leaving it out picks balanced", async () => {
+  const { selectAuto, selectAutoWithHold } = phantom;
+  const outOfMemory = [
+    { role: "user", content: "Fix the build" },
+    { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: '{"command":"make"}' } }] },
+    { role: "tool", tool_call_id: "c1", content: "fatal runtime error: out of memory" },
+  ];
+  for (const [sensitivity, heldRequests] of [[undefined, 2], ["balanced", 2], ["conservative", 4], ["strict", 8]]) {
+    assert.equal((await selectAutoWithHold(outOfMemory, "openai_chat", 0, sensitivity)).heldRequests, heldRequests);
+  }
+  const refused = /sensitivity must be one of balanced, conservative, strict, or left out/;
+  for (const sensitivity of ["stict", "BALANCED", "toString", "__proto__", "", null, 1]) {
+    await assert.rejects(selectAuto(outOfMemory, "openai_chat", undefined, sensitivity), refused);
+    await assert.rejects(selectAutoWithHold(outOfMemory, "openai_chat", 0, sensitivity), refused);
+  }
 });
 
 test("a message cut in the middle of an emoji still routes", async () => {

@@ -1,0 +1,8 @@
+# The Rust that Cargo.toml's rust-version requires. rustup picks it for cargo
+# commands run in this folder, and `rustup toolchain install` installs it. The
+# pnpm scripts run build.mjs, which installs its own Rust (TOOLCHAIN in
+# rustup.mjs).
+[toolchain]
+channel = "1.96.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

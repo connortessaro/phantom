@@ -68,14 +68,21 @@ function wellFormed(value) {
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key.toWellFormed(), wellFormed(item)]));
 }
 
+// Own keys only: "toString" names a property every object inherits, not a preset.
+function presetName(sensitivity = "balanced") {
+  if (typeof sensitivity !== "string" || !Object.hasOwn(SENSITIVITY, sensitivity))
+    throw TypeError(`sensitivity must be one of ${Object.keys(SENSITIVITY).join(", ")}, or left out`);
+  return sensitivity;
+}
+
 async function selectAuto(messages, format = "openai_chat", sessionId, sensitivity) {
-  const level = SENSITIVITY[sensitivity] ? sensitivity : "balanced";
+  const level = presetName(sensitivity);
   return pick(level, SENSITIVITY[level], messages, format, sessionId);
 }
 
 async function selectAutoWithHold(messages, format = "openai_chat", heldRequests = 0, sensitivity) {
   if (!Number.isInteger(heldRequests) || heldRequests < 0) throw TypeError("heldRequests must be a whole number, 0 or more");
-  const level = SENSITIVITY[sensitivity] ? sensitivity : "balanced";
+  const level = presetName(sensitivity);
   const body = requestBody(messages, format);
   const decision = router(level, SENSITIVITY[level]).routeWithHold(String(format), body, heldRequests);
   return { ...answerFrom(decision), heldRequests: decision.heldRequests };
