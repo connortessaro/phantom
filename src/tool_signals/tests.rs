@@ -7,8 +7,11 @@
 // spelled out, and the built-in tool test reads its items through the
 // Responses decoder.
 
+use super::call_kinds::{ToolKind, call_kind, mcp_tool_name, split_qualified_name};
+use super::failures::{CRITICAL, HARD, SOFT, classify_text};
+use super::shell_commands::MAX_RETRIEVAL_COMMAND_BYTES;
 use super::*;
-use crate::conversation::{Format, Message, Role, ToolResult};
+use crate::conversation::{Format, Message, Role, ToolCall, ToolResult};
 use proptest::prelude::*;
 use serde_json::json;
 

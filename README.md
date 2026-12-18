@@ -107,7 +107,7 @@ The code uses the [Apache 2.0 license](LICENSE). See [NOTICE](NOTICE) for attrib
 
 | Switchyard file (lines) | Kept here | What was kept |
 | --- | --- | --- |
-| `crates/libsy/src/algorithms/util/tool_signals.rs` (3,323) | `src/tool_signals.rs` | The error table and its checks (`classify_text`, `failure_fingerprint`, exit codes, compiler, runtime, patch and "not found" checks), the tool-name lists, the shell-command readers (`shell_segments`, `retrieval_command`, `git_is_retrieval` and the rest), `code_mode_has_patch`, and the extraction walk and `build_signal`, rewritten as `ToolSignals::from_conversation` and three named functions. Its unit tests that cover these, in `src/tool_signals/tests.rs` |
+| `crates/libsy/src/algorithms/util/tool_signals.rs` (3,323) | `src/tool_signals.rs`, `src/tool_signals/` | The error table and its checks (`classify_text`, `failure_fingerprint`, exit codes, compiler, runtime, patch and "not found" checks) in `failures.rs`, the tool-name lists and `code_mode_has_patch` in `call_kinds.rs`, the shell-command readers (`shell_segments`, `retrieval_command`, `git_is_retrieval` and the rest) in `shell_commands.rs`, and the extraction walk and `build_signal`, rewritten as `ToolSignals::from_conversation` and three named functions. Its unit tests that cover these, in `src/tool_signals/tests.rs` |
 | `crates/libsy/src/algorithms/util/stage.rs` (1,571) | `src/scoring.rs`, `src/router.rs` | The constants, `dimensions_from_signal` (now `Signals::from_tool_signals`), `score_signal` (now `score_signals`), `override_reason`, `pick_tier`; and `StageClassifier`'s hold rules (`consume_hold`, `set_hold`, its `process` and `score`). Its scoring tests |
 | `crates/libsy/src/algorithms/stage.rs` (978) | `src/router.rs` | `StageRouterConfig::new` defaults, the threshold check in `build_stage_route`, `FallOpen` |
 | `crates/libsy/src/algorithms/fall_through.rs` (922) | `src/router.rs` | One state per session id and the one-hour expiry |
@@ -116,7 +116,7 @@ The code uses the [Apache 2.0 license](LICENSE). See [NOTICE](NOTICE) for attrib
 | `crates/switchyard-translation/src/codecs/anthropic/buffered.rs` (1,356) | `src/decode/anthropic_messages.rs` | The request half of `decode_request`, `decode_anthropic_content`, `decode_anthropic_content_block`, `decode_tool_result_content` |
 | `crates/switchyard-translation/src/util.rs` (574), `codecs/common.rs` (308), `error.rs`, `codex_namespaces.rs` (242) | `src/decode/` | `object`, `string_value`, `json_string`, `stable_id`, `desanitize_anthropic_tool_use_id`, `is_known_role_name`, `text_from_blocks`, `is_responses_native_input_item`, `qualified_tool_name`, `record_tool_namespace` |
 | `crates/switchyard-translation/src/compaction.rs` (125) | `src/compaction.rs` | The `has_compaction` half of `normalize_compaction` |
-| `crates/protocol/src/llm.rs` (876), `codex_namespaces.rs` (50), `metadata.rs` (699) | `src/conversation.rs`, `src/tool_signals.rs`, `src/router.rs` | The message types, cut to what the router reads; `split_qualified_name`; the session-id header rules |
+| `crates/protocol/src/llm.rs` (876), `codex_namespaces.rs` (50), `metadata.rs` (699) | `src/conversation.rs`, `src/tool_signals/call_kinds.rs`, `src/router.rs` | The message types, cut to what the router reads; `split_qualified_name`; the session-id header rules |
 
 Each copied file keeps NVIDIA's copyright line and says at its top what
 Phantom changed.
