@@ -35,3 +35,6 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo build --locked --lib --release --target wasm32-unknown-unknown
+      - run: node --test wasm.test.mjs

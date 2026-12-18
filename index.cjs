@@ -106,3 +106,6 @@ exports.selectAuto = selectAuto;
 exports.selectAutoWithHold = selectAutoWithHold;
 exports.scoreAuto = scoreAuto;
 exports.useAddon = useAddon;
+
+// Use the same settings when embedding the stateless WebAssembly build.
+exports.presets = () => structuredClone(SENSITIVITY);

@@ -47,3 +47,9 @@ export function scoreAuto(
 }>;
 
 export function useAddon(addon: { Router: new (settings: object) => unknown }): void;
+
+export function presets(): Record<"balanced" | "conservative" | "strict", {
+  confidenceThreshold: number;
+  recentWindow: number;
+  capableHoldTurns: number;
+}>;

@@ -1,9 +1,26 @@
-# Phantom
+# PHANTOM
 
-Phantom picks **Standard** or **Frontier** for the next step of a coding task.
+PHANTOM picks **Standard** or **Frontier** for the next step of a coding task.
 It reads the agent’s tool history and makes the decision locally, without a model call.
-The [Phantom CLI](https://github.com/connortessaro/phantom-cli) uses the hosted
+The [PHANTOM CLI](https://github.com/connortessaro/phantom-cli) uses the hosted
 version of this router. You can run the algorithm here without an API key.
+
+## Watch a model switch
+
+Run `pnpm build` with Node.js 24 on macOS or Linux, then `pnpm demo`.
+Press Enter after each step. This [synthetic build](examples/routing.mjs) runs
+locally and makes no provider calls.
+
+| What happened | Next tier | Why |
+| --- | --- | --- |
+| You ask the agent to fix CI | Standard | No tool history yet |
+| The build runs out of memory | Frontier | Critical error |
+| The agent reads the Makefile | Frontier | First of two extra requests |
+| The agent lowers the number of parallel jobs | Frontier | Last extra request |
+| The build succeeds | Standard | A recent edit and a clean build |
+
+Try `pnpm demo strict` to see how a longer hold changes the result.
+To route your own requests, [set up the CLI](https://phantom.codes/start).
 
 ## How the score works
 
@@ -85,7 +102,7 @@ get the Rust that [rust-toolchain.toml](rust-toolchain.toml) names, then
 
 ## Attribution
 
-Phantom adapts the stage router from [NVIDIA NeMo Switchyard](https://github.com/NVIDIA-NeMo/Switchyard/tree/c365efe832822541024704aadf6a0d5c81cc0528).
+PHANTOM adapts the stage router from [NVIDIA NeMo Switchyard](https://github.com/NVIDIA-NeMo/Switchyard/tree/c365efe832822541024704aadf6a0d5c81cc0528).
 The code uses the [Apache 2.0 license](LICENSE). See [NOTICE](NOTICE) for attribution.
 
 | Switchyard file (lines) | Kept here | What was kept |
@@ -103,3 +120,15 @@ The code uses the [Apache 2.0 license](LICENSE). See [NOTICE](NOTICE) for attrib
 
 Each copied file keeps NVIDIA's copyright line and says at its top what
 Phantom changed.
+
+### Run the same router in WebAssembly
+
+Install the pinned Rust toolchain and run these commands after the native build.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --locked --lib --release --target wasm32-unknown-unknown
+node --test wasm.test.mjs
+```
+
+The [test](wasm.test.mjs) shows how to send a Chat Completions body to the module. Keep the UTF-8 input under 256 KiB. Pass each task's remaining hold into its next call. The module has no session cache or host imports.

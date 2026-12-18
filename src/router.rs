@@ -31,6 +31,7 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
 use moka::sync::Cache;
 use serde_json::Value;
 
@@ -101,6 +102,7 @@ impl std::error::Error for ConfidenceThresholdOutOfRange {}
 
 pub struct Router {
     settings: Settings,
+    #[cfg(not(target_arch = "wasm32"))]
     held_requests_by_session: Cache<String, u32>,
 }
 
@@ -119,8 +121,11 @@ impl Router {
                 confidence_threshold: settings.confidence_threshold,
             });
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (session_ttl, max_sessions);
         Ok(Self {
             settings,
+            #[cfg(not(target_arch = "wasm32"))]
             held_requests_by_session: Cache::builder()
                 .time_to_idle(session_ttl)
                 .max_capacity(max_sessions)
@@ -128,6 +133,7 @@ impl Router {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn route_request(
         &mut self,
         format: Format,
@@ -151,6 +157,7 @@ impl Router {
         Ok((decision, held))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn route(&mut self, conversation: &Conversation, session_id: Option<&str>) -> Decision {
         let Some(id) = session_id else {
             return decide(&self.settings, &mut 0, conversation);
@@ -167,6 +174,7 @@ impl Router {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn session_key(raw: Option<&str>) -> Result<Option<&str>, RouteError> {
     let Some(raw) = raw else {
         return Ok(None);
