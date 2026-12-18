@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Stateless Chat Completions adapter. Each instance owns one bounded exchange
 //! buffer. The host writes UTF-8 JSON and reads the answer before the next call.
-use crate::{Format, Router, Settings};
+use crate::{Decision, Format, Router, Settings};
 use serde_json::{Value, json};
 use std::sync::Mutex;
 
@@ -42,12 +42,23 @@ pub extern "C" fn route(
     else {
         return 0;
     };
+    let (confidence, threshold, signals, override_reason) = match d {
+        Decision::HeldOnFrontier => (None, None, None, None),
+        Decision::Override { reason, signals } => (None, None, Some(signals), Some(reason)),
+        Decision::Scored {
+            confidence,
+            threshold,
+            signals,
+            ..
+        } => (Some(confidence), Some(threshold), Some(signals), None),
+        Decision::FallOpen { signals } => (None, None, Some(signals), None),
+    };
     let output = json!({
-        "tier": d.tier.as_str(), "source": d.source.as_str(), "heldRequests": remaining,
-        "score": d.confidence, "threshold": d.threshold,
-        "override": d.override_reason.map(|r| r.as_str()),
-        "signals": d.signals.map(|s| json!({
-            "severity": s.severity, "spinning": s.spinning,
+        "tier": d.tier().as_str(), "source": d.source_name(), "heldRequests": remaining,
+        "score": confidence, "threshold": threshold,
+        "override": override_reason.map(|r| r.as_str()),
+        "signals": signals.map(|s| json!({
+            "severity": s.severity.weight(), "spinning": s.spinning,
             "exploring": s.exploring, "productionIntensity": s.production_intensity
         }))
     })

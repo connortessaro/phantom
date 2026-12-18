@@ -13,8 +13,11 @@
   "packageManager": "pnpm@10.30.3",
   "scripts": {
     "demo": "node examples/routing.mjs",
-    "typecheck": "node build.mjs --check",
+    "typecheck": "tsc -p . && node build.mjs --check",
     "test": "node build.mjs --test && node --test index.test.mjs replace-file.test.mjs",
     "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.3"
   }
 }

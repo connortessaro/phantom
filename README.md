@@ -94,9 +94,12 @@ JS
 The [Node interface](index.d.ts) accepts OpenAI Chat Completions, OpenAI
 Responses and Anthropic Messages. Pass a session ID to `selectAuto` to keep
 the hold in memory, or use `selectAutoWithHold` to manage the count yourself.
+An answer's `source` says why the router picked its tier and which fields
+come with it.
 
-Run `pnpm typecheck` and `pnpm test` to check the Rust workspace and test the
-router and Node bindings. For Rust alone, run `rustup toolchain install` once to
+Run `pnpm install` once. Then `pnpm typecheck` checks the TypeScript
+declarations and the Rust workspace, and `pnpm test` tests the router and Node
+bindings. For Rust alone, run `rustup toolchain install` once to
 get the Rust that [rust-toolchain.toml](rust-toolchain.toml) names, then
 `cargo test --locked -p phantom-router`.
 
