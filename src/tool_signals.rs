@@ -271,7 +271,7 @@ impl ToolSignals {
                         let text = result
                             .content
                             .iter()
-                            .filter_map(text_of)
+                            .filter_map(ContentBlock::text)
                             .collect::<Vec<_>>()
                             .join("\n");
                         let is_error = result.is_error == Some(true);
@@ -965,13 +965,6 @@ fn command_text(value: &Value) -> Option<String> {
                 .join(" ");
             (!joined.is_empty()).then(|| joined.to_lowercase())
         }
-        _ => None,
-    }
-}
-
-fn text_of(block: &ContentBlock) -> Option<&str> {
-    match block {
-        ContentBlock::Text { text } | ContentBlock::Refusal { text } => Some(text.as_str()),
         _ => None,
     }
 }

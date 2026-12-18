@@ -7,7 +7,8 @@
 // sampling, output and preservation fields are gone, and the Codex tool
 // namespaces have their own field instead of living in a provider extension map.
 // `Role` has no `Tool` variant: a `ToolResult` records which kind of tool
-// produced it in its `origin` field.
+// produced it in its `origin` field. `ContentBlock::text` reads the text of a
+// text or refusal block, and an unknown block keeps its JSON object.
 
 //! A conversation as the router sees it, one type for all three request formats.
 //!
@@ -81,8 +82,18 @@ pub enum ContentBlock {
     ToolResult(ToolResult),
     Unknown {
         format: Format,
-        raw: Value,
+        raw: Map<String, Value>,
     },
+}
+
+impl ContentBlock {
+    /// The words a text or refusal block holds. Other blocks hold none.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text { text } | Self::Refusal { text } => Some(text),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,4 +122,25 @@ pub enum ToolResultOrigin {
     /// `apply_patch_call_output`). Its call stays a [`ContentBlock::Unknown`],
     /// and the decoder built the text and the failure flag from the item.
     ResponsesBuiltInTool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_text_and_refusal_blocks_hold_text() {
+        let text = ContentBlock::Text {
+            text: "Fixed".into(),
+        };
+        let refusal = ContentBlock::Refusal { text: "No".into() };
+        assert_eq!((text.text(), refusal.text()), (Some("Fixed"), Some("No")));
+        let unknown = ContentBlock::Unknown {
+            format: Format::OpenAiResponses,
+            raw: Map::from_iter([("text".to_string(), Value::from("unread"))]),
+        };
+        for block in [ContentBlock::Reasoning, ContentBlock::Media, unknown] {
+            assert_eq!(block.text(), None, "{block:?}");
+        }
+    }
 }

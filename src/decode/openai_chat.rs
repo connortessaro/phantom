@@ -67,6 +67,7 @@ pub(super) fn decode(body: &Value) -> Result<Conversation, DecodeError> {
         }
         match role {
             ChatRole::Tool => {
+                // Text parts only: a refusal part stays out of the tool result.
                 let text = content
                     .iter()
                     .filter_map(|block| match block {
@@ -151,7 +152,7 @@ fn decode_openai_content(content: &Value) -> Vec<ContentBlock> {
                     | Some("file") | Some("input_file") => content.push(ContentBlock::Media),
                     _ => content.push(ContentBlock::Unknown {
                         format: Format::OpenAiChat,
-                        raw: Value::Object(block.clone()),
+                        raw: block.clone(),
                     }),
                 }
             }
