@@ -20,7 +20,7 @@ use super::{
     unsupported_role,
 };
 use crate::conversation::{
-    ContentBlock, Conversation, Format, Message, Role, ToolCall, ToolResult,
+    ContentBlock, Conversation, Format, Message, Role, ToolCall, ToolResult, ToolResultOrigin,
 };
 
 #[derive(PartialEq)]
@@ -86,6 +86,7 @@ pub(super) fn decode(body: &Value) -> Result<Conversation, DecodeError> {
                         tool_call_id,
                         content: vec![ContentBlock::Text { text }],
                         is_error: message.get("is_error").and_then(Value::as_bool),
+                        origin: ToolResultOrigin::AgentDefinedTool,
                     })],
                 });
             }
@@ -265,6 +266,7 @@ mod tests {
                         text: "a\nb".into()
                     }],
                     is_error: None,
+                    origin: ToolResultOrigin::AgentDefinedTool,
                 })],
             }
         );

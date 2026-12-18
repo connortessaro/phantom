@@ -234,7 +234,9 @@ fn decide(settings: &Settings, held_requests: &mut u32, conversation: &Conversat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversation::{ContentBlock, Message, Role, ToolCall, ToolResult};
+    use crate::conversation::{
+        ContentBlock, Message, Role, ToolCall, ToolResult, ToolResultOrigin,
+    };
     use serde_json::json;
 
     const BALANCED: Settings = Settings {
@@ -263,6 +265,7 @@ mod tests {
                     text: text.to_string(),
                 }],
                 is_error: None,
+                origin: ToolResultOrigin::AgentDefinedTool,
             })],
         }
     }
@@ -529,5 +532,228 @@ mod tests {
         assert_eq!(session_key(Some("   ")), Ok(None));
         assert_eq!(session_key(Some("caf\u{e9}")), Ok(None));
         assert_eq!(session_key(Some("a\nb")), Err(RouteError::InvalidSessionId));
+    }
+
+    const FORMATS: [Format; 3] = [
+        Format::OpenAiChat,
+        Format::OpenAiResponses,
+        Format::AnthropicMessages,
+    ];
+
+    /// One step of a session, written once and rendered in each request format.
+    enum Step {
+        /// The person writes. In Anthropic Messages, text right after tool
+        /// results joins their user message, as Claude Code sends it.
+        Person(&'static str),
+        /// One agent turn: optional text, then tool calls that run in parallel.
+        Agent {
+            says: Option<&'static str>,
+            runs: Vec<ToolRun>,
+        },
+    }
+
+    struct ToolRun {
+        tool: &'static str,
+        arguments: Value,
+        output: &'static str,
+    }
+
+    fn run(tool: &'static str, arguments: Value, output: &'static str) -> ToolRun {
+        ToolRun {
+            tool,
+            arguments,
+            output,
+        }
+    }
+
+    fn body_in(format: Format, steps: &[Step]) -> Value {
+        let mut items: Vec<Value> = Vec::new();
+        let mut calls_so_far = 0;
+        let mut last_item_holds_tool_results = false;
+        for step in steps {
+            match step {
+                Step::Person(text) => {
+                    let joins_tool_results = match format {
+                        Format::AnthropicMessages => last_item_holds_tool_results,
+                        Format::OpenAiChat | Format::OpenAiResponses => false,
+                    };
+                    if joins_tool_results {
+                        let results = items.last_mut().expect("tool results came first");
+                        results["content"]
+                            .as_array_mut()
+                            .expect("tool results are a list")
+                            .push(json!({"type": "text", "text": text}));
+                    } else {
+                        items.push(json!({"role": "user", "content": text}));
+                    }
+                    last_item_holds_tool_results = false;
+                }
+                Step::Agent { says, runs } => {
+                    let calls: Vec<(String, &ToolRun)> = runs
+                        .iter()
+                        .map(|run| {
+                            calls_so_far += 1;
+                            (format!("call_{calls_so_far}"), run)
+                        })
+                        .collect();
+                    match format {
+                        Format::OpenAiChat => {
+                            let mut message = json!({"role": "assistant", "content": says});
+                            if !calls.is_empty() {
+                                message["tool_calls"] = calls
+                                    .iter()
+                                    .map(|(id, run)| {
+                                        json!({"id": id, "type": "function", "function": {
+                                            "name": run.tool, "arguments": run.arguments.to_string()
+                                        }})
+                                    })
+                                    .collect();
+                            }
+                            items.push(message);
+                            items.extend(calls.iter().map(|(id, run)| {
+                                json!({"role": "tool", "tool_call_id": id, "content": run.output})
+                            }));
+                        }
+                        Format::OpenAiResponses => {
+                            if let Some(text) = says {
+                                items.push(json!({"type": "message", "role": "assistant",
+                                    "content": [{"type": "output_text", "text": text}]}));
+                            }
+                            items.extend(calls.iter().map(|(id, run)| {
+                                json!({"type": "function_call", "call_id": id, "name": run.tool,
+                                    "arguments": run.arguments.to_string()})
+                            }));
+                            items.extend(calls.iter().map(|(id, run)| {
+                                json!({"type": "function_call_output", "call_id": id, "output": run.output})
+                            }));
+                        }
+                        Format::AnthropicMessages => {
+                            let text = says.map(|text| json!({"type": "text", "text": text}));
+                            let tool_uses = calls.iter().map(|(id, run)| {
+                                json!({"type": "tool_use", "id": id, "name": run.tool, "input": run.arguments})
+                            });
+                            let content: Vec<Value> = text.into_iter().chain(tool_uses).collect();
+                            items.push(json!({"role": "assistant", "content": content}));
+                            if !calls.is_empty() {
+                                let results: Vec<Value> = calls
+                                    .iter()
+                                    .map(|(id, run)| {
+                                        json!({"type": "tool_result", "tool_use_id": id, "content": run.output})
+                                    })
+                                    .collect();
+                                items.push(json!({"role": "user", "content": results}));
+                            }
+                        }
+                    }
+                    last_item_holds_tool_results = !calls.is_empty();
+                }
+            }
+        }
+        match format {
+            Format::OpenAiResponses => json!({ "input": items }),
+            Format::OpenAiChat | Format::AnthropicMessages => json!({ "messages": items }),
+        }
+    }
+
+    fn six_parallel_calls() -> Vec<Step> {
+        vec![
+            Step::Person("Fix the build"),
+            Step::Agent {
+                says: None,
+                runs: (0..6).map(|_| run("run_check", json!({}), "ok")).collect(),
+            },
+        ]
+    }
+
+    fn histories() -> Vec<(&'static str, Vec<Step>)> {
+        let failing_test = || {
+            let traceback = "Traceback (most recent call last):\nValueError: bad value";
+            run("bash", json!({"command": "pytest"}), traceback)
+        };
+        let clean_check = || run("run_check", json!({}), "ok");
+        let single = |run: ToolRun| Step::Agent {
+            says: None,
+            runs: vec![run],
+        };
+        vec![
+            ("six parallel calls in one turn", six_parallel_calls()),
+            (
+                "the agent explains each turn and the person replies after tool results",
+                vec![
+                    Step::Person("Fix the build"),
+                    Step::Agent {
+                        says: Some("Running the tests."),
+                        runs: vec![
+                            failing_test(),
+                            run("bash", json!({"command": "cat log.txt"}), "ok"),
+                        ],
+                    },
+                    Step::Person("Keep going"),
+                    Step::Agent {
+                        says: Some("Reading the code."),
+                        runs: vec![
+                            run("Read", json!({"file_path": "a.py"}), "def f(): pass"),
+                            run("Grep", json!({"pattern": "f"}), "a.py:1"),
+                        ],
+                    },
+                    Step::Person("Any luck?"),
+                    Step::Agent {
+                        says: Some("Trying again."),
+                        runs: vec![failing_test()],
+                    },
+                ],
+            ),
+            (
+                "a long loop of single calls",
+                vec![
+                    Step::Person("Fix the build"),
+                    single(run("bash", json!({"command": "ls"}), "src")),
+                    single(run("Edit", json!({"file_path": "a.rs"}), "ok")),
+                    single(failing_test()),
+                    single(clean_check()),
+                    single(clean_check()),
+                    single(clean_check()),
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn one_history_gives_one_decision_in_every_request_format() {
+        for (name, steps) in histories() {
+            for end in 1..=steps.len() {
+                for confidence_threshold in [0.5, 0.4, 0.2] {
+                    let settings = Settings {
+                        confidence_threshold,
+                        ..BALANCED
+                    };
+                    let router = Router::new(settings).unwrap();
+                    let decisions = FORMATS.map(|format| {
+                        let body = body_in(format, &steps[..end]);
+                        router.route_with_hold(format, &body, 0).unwrap().0
+                    });
+                    assert!(
+                        decisions.iter().all(|decision| *decision == decisions[0]),
+                        "{name}, first {end} steps, threshold {confidence_threshold}: {decisions:#?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn six_parallel_calls_in_one_turn_are_not_a_stall() {
+        let conservative = Settings {
+            confidence_threshold: 0.4,
+            ..BALANCED
+        };
+        let router = Router::new(conservative).unwrap();
+        for format in FORMATS {
+            let body = body_in(format, &six_parallel_calls());
+            let (decision, _) = router.route_with_hold(format, &body, 0).unwrap();
+            assert_eq!(decision.tier, Tier::Standard, "{format:?}");
+            let spinning = decision.signals.map(|signals| signals.spinning);
+            assert_eq!(spinning, Some(0.0), "{format:?}");
+        }
     }
 }

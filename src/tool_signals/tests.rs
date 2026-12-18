@@ -8,7 +8,7 @@
 // Responses decoder.
 
 use super::*;
-use crate::conversation::{Format, Message, ToolResult};
+use crate::conversation::{Format, Message, Role, ToolResult};
 use serde_json::json;
 
 use crate::scoring::{PickOutcome, Signals, Tier, pick_tier};
@@ -59,6 +59,7 @@ fn result_text(text: &str) -> Message {
                 text: text.to_string(),
             }],
             is_error: None,
+            origin: ToolResultOrigin::AgentDefinedTool,
         })],
     }
 }
@@ -294,6 +295,7 @@ fn retrieved_file_contents_are_ignored() {
                 text: text.to_string(),
             }],
             is_error: None,
+            origin: ToolResultOrigin::AgentDefinedTool,
         })],
     };
     let signal = ToolSignals::from_conversation(
@@ -505,6 +507,70 @@ fn extract_openai_chat_tool_results() {
     assert_eq!(signals.severity, HARD);
     assert_eq!(signals.recent_edit_count, 1);
     assert_eq!(signals.turn_depth, 3);
+}
+
+fn messages_with_roles(roles: &[Role]) -> Vec<Message> {
+    roles.iter().map(|&role| Message::text(role, "")).collect()
+}
+
+#[test]
+fn a_turn_is_a_run_of_messages_with_the_same_role() {
+    let cases: [(&[Role], u32); 5] = [
+        (&[], 0),
+        (&[Role::User], 1),
+        // A call and its result, in any format.
+        (&[Role::User, Role::Assistant, Role::User], 3),
+        // Chat and Responses: three parallel results, one message each.
+        (
+            &[
+                Role::User,
+                Role::Assistant,
+                Role::User,
+                Role::User,
+                Role::User,
+            ],
+            3,
+        ),
+        // Responses: the agent's text and its calls arrive as two messages.
+        (
+            &[Role::User, Role::Assistant, Role::Assistant, Role::User],
+            3,
+        ),
+    ];
+    for (roles, turns) in cases {
+        assert_eq!(count_turns(&messages_with_roles(roles)), turns, "{roles:?}");
+    }
+}
+
+#[test]
+fn splitting_a_message_in_two_keeps_the_turn_count() {
+    // Every role sequence of up to eight messages. The formats differ in how
+    // they split one side's turn into messages, so a split must keep the
+    // count. When roles alternate at every message, each message is a turn,
+    // as the message count had it.
+    for length in 0..=8u32 {
+        for pattern in 0..(1u32 << length) {
+            let roles: Vec<Role> = (0..length)
+                .map(|bit| {
+                    if (pattern >> bit) & 1 == 1 {
+                        Role::Assistant
+                    } else {
+                        Role::User
+                    }
+                })
+                .collect();
+            let messages = messages_with_roles(&roles);
+            let turns = count_turns(&messages);
+            for index in 0..messages.len() {
+                let mut split = messages.clone();
+                split.insert(index, messages[index].clone());
+                assert_eq!(count_turns(&split), turns, "{roles:?} split at {index}");
+            }
+            if roles.windows(2).all(|pair| pair[0] != pair[1]) {
+                assert_eq!(turns, length, "{roles:?}");
+            }
+        }
+    }
 }
 
 #[test]

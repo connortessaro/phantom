@@ -22,7 +22,7 @@ use super::{
     object, string_value, unsupported_role,
 };
 use crate::conversation::{
-    ContentBlock, Conversation, Format, Message, Role, ToolCall, ToolResult,
+    ContentBlock, Conversation, Format, Message, Role, ToolCall, ToolResult, ToolResultOrigin,
 };
 
 const ENCODED_TOOL_ID_PREFIX: &str = "sy64_";
@@ -150,6 +150,7 @@ fn decode_anthropic_content_block(block: &Map<String, Value>, counter: usize) ->
                 .unwrap_or_default(),
             content: decode_tool_result_content(block.get("content").unwrap_or(&Value::Null)),
             is_error: block.get("is_error").and_then(Value::as_bool),
+            origin: ToolResultOrigin::AgentDefinedTool,
         })],
         Some("image") | Some("input_file") | Some("file") | Some("document") => {
             vec![ContentBlock::Media]
@@ -230,6 +231,7 @@ mod tests {
                     text: "boom".into()
                 }],
                 is_error: Some(true),
+                origin: ToolResultOrigin::AgentDefinedTool,
             })
         );
     }

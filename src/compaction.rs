@@ -42,7 +42,7 @@ fn has_hermes_marker(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversation::{Message, Role, ToolResult};
+    use crate::conversation::{Message, Role, ToolResult, ToolResultOrigin};
 
     fn with(blocks: Vec<ContentBlock>) -> Conversation {
         Conversation {
@@ -77,6 +77,7 @@ mod tests {
                 text: "This session is being continued".to_string(),
             }],
             is_error: None,
+            origin: ToolResultOrigin::AgentDefinedTool,
         });
         assert!(!has_compaction(&with(vec![result])));
     }

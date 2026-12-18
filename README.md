@@ -19,9 +19,13 @@ score    = tanh(0.5 × (severity / 0.7 + activity − 1.5 × production − clea
 - **Severity** measures how badly recent tool calls failed.
 - **Production** is the fraction of recent writes, edits, reads and plans that
   were writes or edits. With no such calls, the fraction is zero.
-- **Spinning** and **exploring** both start at zero. At a depth of eight messages
+- **Spinning** and **exploring** both start at zero. At a depth of eight turns
   or more, if the agent made no recent writes or edits, one flag rises to one.
   A read or plan means exploring. Otherwise the agent is spinning.
+  A turn is a run of messages from one side: the agent's, or the person's and
+  the tools'. Chat and Responses give each parallel tool result its own
+  message, and Anthropic packs them into one. Either way, the results make
+  one turn.
 
 A score above the threshold picks Frontier. A score below the negative
 threshold picks Standard. Everything in between, including either boundary,
