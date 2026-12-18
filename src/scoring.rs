@@ -185,6 +185,7 @@ fn ratio(numerator: u32, denominator: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn pick(signal: &ToolSignals, threshold: f64) -> PickOutcome {
         pick_tier(signal, &Signals::from_tool_signals(signal), threshold)
@@ -401,6 +402,90 @@ mod tests {
         assert_eq!(pick(&signal, 0.5), PickOutcome::Undecided);
         for threshold in [0.4, 0.2] {
             assert_eq!(scored_tier(&signal, threshold), Some(Tier::Frontier));
+        }
+    }
+
+    /// The severities the error table assigns, from none to critical.
+    const SEVERITIES_IN_ORDER: [f32; 4] = [0.0, 0.3, HARD_SEVERITY as f32, SEVERITY_CRITICAL];
+
+    /// Any signals a tool history can produce. The counts go past the usual
+    /// window of three, as a wider window allows.
+    fn any_tool_signals() -> impl Strategy<Value = ToolSignals> {
+        (
+            prop::sample::select(SEVERITIES_IN_ORDER.to_vec()),
+            any::<bool>(),
+            prop::array::uniform4(0u32..=8),
+            0u32..=2 * STALL_MIN_TURN_DEPTH,
+            any::<bool>(),
+        )
+            .prop_map(
+                |(
+                    severity,
+                    repeated_failure,
+                    [edits, writes, reads, plans],
+                    turn_depth,
+                    compacted,
+                )| {
+                    ToolSignals {
+                        severity,
+                        repeated_failure,
+                        recent_edit_count: edits,
+                        recent_write_count: writes,
+                        recent_read_count: reads,
+                        recent_plan_count: plans,
+                        turn_depth,
+                        compacted,
+                    }
+                },
+            )
+    }
+
+    /// Where the router sends a request: an undecided pick falls back to
+    /// Standard, as router.rs does.
+    fn picks_frontier(outcome: PickOutcome) -> bool {
+        match outcome {
+            PickOutcome::Override(_) => true,
+            PickOutcome::Scored { tier, .. } => tier == Tier::Frontier,
+            PickOutcome::Undecided => false,
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn every_score_lies_between_the_two_extreme_histories(signal in any_tool_signals()) {
+            let score = score_signal(&signal);
+            prop_assert!(score.is_finite() && -1.0 < score && score < 1.0, "{score}");
+            let full_clean_production = ToolSignals {
+                recent_write_count: 1,
+                turn_depth: 1,
+                ..Default::default()
+            };
+            let critical_failure_in_a_stall = ToolSignals {
+                severity: SEVERITY_CRITICAL,
+                turn_depth: STALL_MIN_TURN_DEPTH,
+                ..Default::default()
+            };
+            let lowest = score_signal(&full_clean_production);
+            let highest = score_signal(&critical_failure_in_a_stall);
+            prop_assert!(
+                (lowest..=highest).contains(&score),
+                "{score} is outside {lowest}..={highest}"
+            );
+        }
+
+        #[test]
+        fn more_severity_never_lowers_the_score_or_the_tier(
+            signal in any_tool_signals(),
+            threshold in 0.0f64..=1.0,
+        ) {
+            let by_severity = SEVERITIES_IN_ORDER.map(|severity| {
+                let signal = ToolSignals { severity, ..signal.clone() };
+                (score_signal(&signal), picks_frontier(pick(&signal, threshold)))
+            });
+            for (lower, higher) in by_severity.iter().zip(&by_severity[1..]) {
+                prop_assert!(lower.0 <= higher.0, "score fell: {by_severity:?}");
+                prop_assert!(lower.1 <= higher.1, "tier fell: {by_severity:?}");
+            }
         }
     }
 }

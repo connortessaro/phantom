@@ -941,8 +941,8 @@ fn split_qualified_name<'a>(
 }
 
 /// The tool part of an `mcp__<server>__<tool>` name, the form Claude Code uses
-/// for MCP tools. The server name is assumed not to contain `__`; the tool name
-/// may.
+/// for MCP tools. The server name is assumed not to contain `__` or end in `_`;
+/// the tool name may contain `__`.
 fn mcp_tool_name(name: &str) -> Option<&str> {
     let (_server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
     (!tool.is_empty()).then_some(tool)

@@ -245,6 +245,8 @@ mod tests {
     use crate::conversation::{
         ContentBlock, Message, Role, ToolCall, ToolResult, ToolResultOrigin,
     };
+    use proptest::collection::vec;
+    use proptest::prelude::*;
     use serde_json::json;
 
     const BALANCED: Settings = Settings {
@@ -560,6 +562,7 @@ mod tests {
         },
     }
 
+    #[derive(Clone, Debug)]
     struct ToolRun {
         tool: &'static str,
         arguments: Value,
@@ -762,6 +765,130 @@ mod tests {
             assert_eq!(decision.tier, Tier::Standard, "{format:?}");
             let spinning = decision.signals.map(|signals| signals.spinning);
             assert_eq!(spinning, Some(0.0), "{format:?}");
+        }
+    }
+
+    /// Tool runs that between them reach every kind of decision: a critical
+    /// error, hard and soft failures, writes, edits, reads, plans, a clean
+    /// check, and a fetched page that quotes an error.
+    fn any_tool_run() -> impl Strategy<Value = ToolRun> {
+        prop::sample::select(vec![
+            (
+                "bash",
+                json!({"command": "make"}),
+                "fatal runtime error: out of memory",
+            ),
+            (
+                "bash",
+                json!({"command": "pytest"}),
+                "Traceback (most recent call last):\nValueError: bad value",
+            ),
+            (
+                "bash",
+                json!({"command": "npm test"}),
+                "Process exited with code 1",
+            ),
+            ("Write", json!({"file_path": "a.py"}), "ok"),
+            ("Edit", json!({"file_path": "a.py"}), "ok"),
+            ("Read", json!({"file_path": "a.py"}), "def f(): pass"),
+            ("TodoWrite", json!({}), "ok"),
+            ("run_check", json!({}), "ok"),
+            (
+                "web_fetch",
+                json!({"url": "https://example.test"}),
+                "out of memory: raise the limit",
+            ),
+        ])
+        .prop_map(|(tool, arguments, output)| run(tool, arguments, output))
+    }
+
+    /// A request: the person's message, then up to twelve tool runs, sometimes
+    /// after a compaction summary.
+    fn any_request() -> impl Strategy<Value = Conversation> {
+        (vec(any_tool_run(), 0..=12), prop::bool::weighted(0.1)).prop_map(
+            |(runs, has_compaction)| {
+                let mut messages = vec![Message::text(Role::User, "Fix the build")];
+                for (index, tool_run) in runs.iter().enumerate() {
+                    let id = format!("call_{index}");
+                    messages.push(Message {
+                        role: Role::Assistant,
+                        content: vec![ContentBlock::ToolCall(ToolCall {
+                            id: id.clone(),
+                            name: tool_run.tool.to_string(),
+                            arguments: tool_run.arguments.clone(),
+                        })],
+                    });
+                    messages.push(result(&id, tool_run.output));
+                }
+                Conversation {
+                    messages,
+                    has_compaction,
+                    ..Conversation::default()
+                }
+            },
+        )
+    }
+
+    fn any_settings() -> impl Strategy<Value = Settings> {
+        (0.0f64..=1.0, 1usize..=5, 0u32..=6).prop_map(
+            |(confidence_threshold, recent_window, capable_hold_turns)| Settings {
+                confidence_threshold,
+                recent_window: NonZeroUsize::new(recent_window).expect("at least one"),
+                capable_hold_turns,
+            },
+        )
+    }
+
+    proptest! {
+        #[test]
+        fn a_held_request_uses_one_slot_and_a_new_frontier_pick_starts_the_whole_hold(
+            settings in any_settings(),
+            held_before in 0u32..=10,
+            request in any_request(),
+        ) {
+            let mut held = held_before;
+            let decision = decide(&settings, &mut held, &request);
+            if held_before > 0 {
+                prop_assert_eq!(decision.source, DecisionSource::HeldOnFrontier);
+                prop_assert_eq!(decision.tier, Tier::Frontier);
+                prop_assert_eq!(held, held_before - 1);
+            } else {
+                prop_assert_ne!(decision.source, DecisionSource::HeldOnFrontier);
+                let hold_started = match decision.tier {
+                    Tier::Frontier => settings.capable_hold_turns,
+                    Tier::Standard => 0,
+                };
+                prop_assert_eq!(held, hold_started);
+            }
+        }
+
+        #[test]
+        fn a_session_answers_as_if_the_caller_carried_the_hold(
+            settings in any_settings(),
+            requests in vec(any_request(), 1..=16),
+        ) {
+            let mut router = Router::new(settings).unwrap();
+            let mut held = 0;
+            for request in &requests {
+                let expected = if held > 0 {
+                    held -= 1;
+                    Decision {
+                        tier: Tier::Frontier,
+                        source: DecisionSource::HeldOnFrontier,
+                        confidence: None,
+                        threshold: None,
+                        signals: None,
+                        override_reason: None,
+                    }
+                } else {
+                    let scored = router.route(request, None);
+                    if scored.tier == Tier::Frontier {
+                        held = settings.capable_hold_turns;
+                    }
+                    scored
+                };
+                prop_assert_eq!(router.route(request, Some("session")), expected);
+            }
         }
     }
 }

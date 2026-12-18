@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::conversation::{Format, Message, Role, ToolResult};
+use proptest::prelude::*;
 use serde_json::json;
 
 use crate::scoring::{PickOutcome, Signals, Tier, pick_tier};
@@ -1190,4 +1191,52 @@ fn fetched_page_that_names_a_nonzero_exit_status_counts_in_full() {
         ToolSignals::from_conversation(&request, WINDOW).severity,
         HARD
     );
+}
+
+proptest! {
+    #[test]
+    fn a_namespaced_tool_name_splits_back_into_its_tool_and_namespace(
+        namespace in "(?s).{1,16}",
+        tool in "(?s).{1,16}",
+        description in proptest::option::of("(?s).{0,16}"),
+    ) {
+        // The Responses decoder qualifies the call's name and records the
+        // namespace from the tool definitions; splitting must undo both.
+        let mut definition = json!({
+            "type": "namespace",
+            "name": namespace,
+            "tools": [{"type": "function", "name": tool}],
+        });
+        if let Some(description) = &description {
+            definition["description"] = json!(description);
+        }
+        let body = json!({
+            "tools": [definition],
+            "input": [{
+                "type": "function_call",
+                "call_id": "c",
+                "name": tool,
+                "namespace": namespace,
+                "arguments": "{}",
+            }],
+        });
+        let conversation = crate::decode::decode(Format::OpenAiResponses, &body).unwrap();
+        let ContentBlock::ToolCall(call) = &conversation.messages[0].content[0] else {
+            panic!("expected the call: {conversation:?}");
+        };
+        prop_assert_eq!(
+            split_qualified_name(&conversation.tool_namespaces, &call.name),
+            Some((tool.as_str(), namespace.as_str()))
+        );
+    }
+
+    #[test]
+    fn an_mcp_tool_name_gives_back_its_tool(
+        // Every `_` is followed by another character: no `__`, no `_` at the end.
+        server in "(?:[^_]|_[^_]){0,8}",
+        tool in "(?s).{1,16}",
+    ) {
+        let qualified = format!("mcp__{server}__{tool}");
+        prop_assert_eq!(mcp_tool_name(&qualified), Some(tool.as_str()));
+    }
 }

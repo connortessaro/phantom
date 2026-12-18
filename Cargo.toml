@@ -29,6 +29,11 @@ base64 = "0.22"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 moka = { version = "0.12", features = ["sync"] }
 
+[dev-dependencies]
+# Property tests. `std` alone: string strategies and saved counterexamples,
+# without forking each test into its own process.
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+
 [profile.release]
 codegen-units = 1
 lto = "thin"
