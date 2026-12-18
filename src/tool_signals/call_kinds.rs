@@ -21,9 +21,7 @@ use regex::Regex;
 use serde_json::{Map, Value};
 
 use super::shell_commands::{
-    BASH_EDIT_PATTERNS, BASH_READ_PATTERNS, BASH_WRITE_PATTERNS, JAVASCRIPT_WRITE_PATTERNS,
-    PYTHON_WRITE_PATTERNS, command_is_retrieval, shell_command_is_edit, shell_command_is_read,
-    shell_command_is_write, shell_invokes_program,
+    command_is_retrieval, looks_like_a_read, looks_like_a_write, looks_like_an_edit,
 };
 use crate::conversation::ToolCall;
 
@@ -193,23 +191,13 @@ pub(super) fn call_kind(name: &str, command: Option<&str>) -> ToolKind {
     if BASH_TOOL_NAMES.contains(&lower.as_str())
         && let Some(cmd) = command
     {
-        if BASH_WRITE_PATTERNS.iter().any(|p| cmd.contains(p)) || shell_command_is_write(cmd) {
+        if looks_like_a_write(cmd) {
             return ToolKind::Write;
         }
-        if cmd.contains("python") && PYTHON_WRITE_PATTERNS.iter().any(|p| cmd.contains(p)) {
-            return ToolKind::Write;
-        }
-        if shell_invokes_program(cmd, "node")
-            && JAVASCRIPT_WRITE_PATTERNS
-                .iter()
-                .any(|pattern| cmd.contains(pattern))
-        {
-            return ToolKind::Write;
-        }
-        if BASH_EDIT_PATTERNS.iter().any(|p| cmd.contains(p)) || shell_command_is_edit(cmd) {
+        if looks_like_an_edit(cmd) {
             return ToolKind::Edit;
         }
-        if BASH_READ_PATTERNS.iter().any(|p| cmd.contains(p)) || shell_command_is_read(cmd) {
+        if looks_like_a_read(cmd) {
             return ToolKind::Read;
         }
     }

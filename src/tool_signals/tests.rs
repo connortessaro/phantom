@@ -9,7 +9,7 @@
 
 use super::call_kinds::{ToolKind, call_kind, mcp_tool_name, split_qualified_name};
 use super::failures::{CRITICAL, HARD, SOFT, classify_text};
-use super::shell_commands::MAX_RETRIEVAL_COMMAND_BYTES;
+use super::shell_commands::{MAX_RETRIEVAL_COMMAND_BYTES, command_is_retrieval, looks_like_a_read};
 use super::*;
 use crate::conversation::{Format, Message, Role, ToolCall, ToolResult};
 use proptest::prelude::*;
@@ -373,6 +373,26 @@ fn shell_reads_are_ignored_but_keep_their_window_slot() {
         assert_eq!(signal.severity, HARD, "{command}");
         let signal = ToolSignals::from_conversation(&request, window(1));
         assert_eq!(signal.severity, 0.0, "{command}");
+    }
+}
+
+#[test]
+fn a_command_can_look_like_a_read_without_only_reading() {
+    // The loose check counts kinds; the strict one decides whether output may
+    // be skipped. They disagree here, so neither can stand in for the other.
+    for (command, looks_like_one, only_reads) in [
+        ("pytest | grep fail", true, false),
+        ("sed 's/a/b/' notes.txt", true, false),
+        ("command -v git", true, false),
+        ("git tag v1.0", true, false),
+        ("echo done", false, true),
+    ] {
+        assert_eq!(looks_like_a_read(command), looks_like_one, "{command}");
+        assert_eq!(
+            command_is_retrieval(&json!(command)),
+            only_reads,
+            "{command}"
+        );
     }
 }
 

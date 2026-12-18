@@ -6,17 +6,26 @@
 // says what changed.
 // This part holds the shell-command readers and their word lists.
 
-//! Reads shell command lines.
+//! Reads shell command lines, in two ways that answer different questions.
 //!
-//! [`command_is_retrieval`] parses a command with POSIX quoting rules (shlex)
-//! and says whether every part of it only reads. The other readers split a
-//! command into segments and words more loosely, to guess what it mostly did.
+//! [`command_is_retrieval`] decides whether a command only reads, so that
+//! tool_signals.rs may skip its output. A command that runs code must never
+//! pass, so it parses the command with POSIX quoting rules (shlex), refuses
+//! substitutions and redirects, and requires every part to be a known reader.
+//!
+//! [`looks_like_a_write`], [`looks_like_an_edit`] and [`looks_like_a_read`] guess
+//! what a command mostly did, for the counts of writes, edits and reads. They
+//! take the command in lowercase, split it loosely and look for familiar
+//! programs and phrases in any part. So `pytest | grep fail` looks like a read,
+//! yet its output counts, and `echo done` only reads, yet does not look like a
+//! read. Deriving the loose read check from the parser would change which calls
+//! count as reads, and so the scores.
 
 use std::path::Path;
 
 use serde_json::Value;
 
-pub(super) static BASH_WRITE_PATTERNS: &[&str] = &[
+static BASH_WRITE_PATTERNS: &[&str] = &[
     "cat >",
     "cat >>",
     "echo >",
@@ -32,16 +41,16 @@ pub(super) static BASH_WRITE_PATTERNS: &[&str] = &[
     "<< eof",
 ];
 
-pub(super) static PYTHON_WRITE_PATTERNS: &[&str] = &["write_text(", "writelines(", ".write("];
+static PYTHON_WRITE_PATTERNS: &[&str] = &["write_text(", "writelines(", ".write("];
 
-pub(super) static JAVASCRIPT_WRITE_PATTERNS: &[&str] = &[
+static JAVASCRIPT_WRITE_PATTERNS: &[&str] = &[
     "writefilesync(",
     "writefile(",
     "appendfilesync(",
     "appendfile(",
 ];
 
-pub(super) static BASH_EDIT_PATTERNS: &[&str] = &[
+static BASH_EDIT_PATTERNS: &[&str] = &[
     "sed -i",
     "sed --in-place",
     "awk -i inplace",
@@ -53,7 +62,7 @@ pub(super) static BASH_EDIT_PATTERNS: &[&str] = &[
     "perl -pi",
 ];
 
-pub(super) static BASH_READ_PATTERNS: &[&str] = &[
+static BASH_READ_PATTERNS: &[&str] = &[
     "cat /", "cat ./", "cat ../", "grep ", "ls ", "ls -", "find ", "head ", "tail ", "wc ",
     "diff ", "which ", "ps ", "df ", "du ", "stat ", "file ", "less ", "more ",
 ];
@@ -80,6 +89,32 @@ static GIT_READ_SUBCOMMANDS: &[&str] = &[
     "check-ignore",
     "tag",
 ];
+
+/// Whether a shell command looks like it writes files: output sent to a file
+/// (a redirect, `tee` or a heredoc), `cp`, `mkdir`, `touch` or `install`, or
+/// Python or Node code that writes a file.
+pub(super) fn looks_like_a_write(command: &str) -> bool {
+    BASH_WRITE_PATTERNS.iter().any(|p| command.contains(p))
+        || shell_command_is_write(command)
+        || (command.contains("python") && PYTHON_WRITE_PATTERNS.iter().any(|p| command.contains(p)))
+        || (shell_invokes_program(command, "node")
+            && JAVASCRIPT_WRITE_PATTERNS
+                .iter()
+                .any(|pattern| command.contains(pattern)))
+}
+
+/// Whether a shell command looks like it changes files in place: `sed -i`,
+/// `patch`, `mv`, `rm`, `git apply`, or a formatter that rewrites files.
+pub(super) fn looks_like_an_edit(command: &str) -> bool {
+    BASH_EDIT_PATTERNS.iter().any(|p| command.contains(p)) || shell_command_is_edit(command)
+}
+
+/// Whether any part of a shell command looks like a read: a reading program
+/// such as `cat`, `grep` or `git log` starts a part, or the command holds a
+/// phrase such as `ls ` or `tail `.
+pub(super) fn looks_like_a_read(command: &str) -> bool {
+    BASH_READ_PATTERNS.iter().any(|p| command.contains(p)) || shell_command_is_read(command)
+}
 
 pub(super) fn command_is_retrieval(command: &Value) -> bool {
     match command {
@@ -383,7 +418,7 @@ fn program_name(word: &str) -> &str {
         .unwrap_or(word)
 }
 
-pub(super) fn shell_invokes_program(command: &str, expected: &str) -> bool {
+fn shell_invokes_program(command: &str, expected: &str) -> bool {
     shell_segments(command).any(|segment| {
         shell_words(segment)
             .next()
@@ -391,7 +426,7 @@ pub(super) fn shell_invokes_program(command: &str, expected: &str) -> bool {
     })
 }
 
-pub(super) fn shell_command_is_write(command: &str) -> bool {
+fn shell_command_is_write(command: &str) -> bool {
     shell_segments(command).any(|segment| {
         let mut words = shell_words(segment);
         let Some(program) = words.next().map(program_name) else {
@@ -408,7 +443,7 @@ pub(super) fn shell_command_is_write(command: &str) -> bool {
     })
 }
 
-pub(super) fn shell_command_is_edit(command: &str) -> bool {
+fn shell_command_is_edit(command: &str) -> bool {
     shell_segments(command).any(|segment| {
         let mut words = shell_words(segment);
         let Some(program) = words.next().map(program_name) else {
@@ -448,7 +483,7 @@ pub(super) fn shell_command_is_edit(command: &str) -> bool {
     })
 }
 
-pub(super) fn shell_command_is_read(command: &str) -> bool {
+fn shell_command_is_read(command: &str) -> bool {
     shell_segments(command).any(|segment| {
         if segment == "env" {
             return true;
