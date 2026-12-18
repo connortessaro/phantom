@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 
@@ -150,4 +151,19 @@ test("useAddon takes the add-on from the caller, and refuses anything that is no
   const answer = await fresh.selectAuto([{ role: "user", content: "hi" }], "openai_chat");
   assert.equal(answer.tier, "standard");
   assert.equal(built, 1);
+});
+
+test("the offline example shows exactly when the default hold expires", () => {
+  const run = (preset) => execFileSync(process.execPath, ["examples/routing.mjs", preset], { encoding: "utf8" })
+    .trim().split("\n").slice(1).map(line => line.split(" | ").slice(1));
+  assert.deepEqual(run("balanced"), [
+    ["standard", "fall_open", "hold 0"],
+    ["frontier", "critical_error", "hold 2"],
+    ["frontier", "capable_hold", "hold 1"],
+    ["frontier", "capable_hold", "hold 0"],
+    ["standard", "dimensions", "hold 0"],
+  ]);
+  for (const [preset, left] of [["conservative", 1], ["strict", 5]]) {
+    assert.deepEqual(run(preset).at(-1), ["frontier", "capable_hold", "hold " + left]);
+  }
 });
