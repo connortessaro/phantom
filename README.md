@@ -36,11 +36,13 @@ For example, a severity of 0.7 with all other signals at zero gives
 | Conservative | 0.4 | 4 |
 | Strict | 0.2 | 8 |
 
-All presets use a window of three tool runs. [The router](src/router.rs)
-checks for an active Frontier hold first. Otherwise, a compaction summary,
-critical error or repeated failure selects Frontier before scoring.
-Each new Frontier pick starts a hold for the session. A held request uses
-one slot without restarting the hold.
+All presets count the kinds of the last three tool calls and check the last
+three tool results for errors. A result with no text counts among the three
+only if it failed. Outputs of the Responses built-in tools always count.
+[The router](src/router.rs) checks for an active Frontier hold first.
+Otherwise, a compaction summary, critical error or repeated failure selects
+Frontier before scoring. Each new Frontier pick starts a hold for the
+session. A held request uses one slot without restarting the hold.
 
 ## Try it
 
@@ -73,7 +75,9 @@ Responses and Anthropic Messages. Pass a session ID to `selectAuto` to keep
 the hold in memory, or use `selectAutoWithHold` to manage the count yourself.
 
 Run `pnpm typecheck` and `pnpm test` to check the Rust workspace and test the
-router and Node bindings. For Rust alone, run `cargo test --locked -p phantom-router`.
+router and Node bindings. For Rust alone, run `rustup toolchain install` once to
+get the Rust that [rust-toolchain.toml](rust-toolchain.toml) names, then
+`cargo test --locked -p phantom-router`.
 
 ## Attribution
 
@@ -83,7 +87,7 @@ The code uses the [Apache 2.0 license](LICENSE). See [NOTICE](NOTICE) for attrib
 | Switchyard file (lines) | Kept here | What was kept |
 | --- | --- | --- |
 | `crates/libsy/src/algorithms/util/tool_signals.rs` (3,323) | `src/tool_signals.rs` | The error table and its checks (`classify_text`, `failure_fingerprint`, exit codes, compiler, runtime, patch and "not found" checks), the tool-name lists, the shell-command readers (`shell_segments`, `retrieval_command`, `git_is_retrieval` and the rest), `code_mode_has_patch`, and the extraction walk and `build_signal`, rewritten as `ToolSignals::from_conversation` and three named functions. Its unit tests that cover these, in `src/tool_signals/tests.rs` |
-| `crates/libsy/src/algorithms/util/stage.rs` (1,571) | `src/scoring.rs`, `src/router.rs` | The constants, `dimensions_from_signal` (now `Signals::from_tool_signals`), `score_signal`, `override_reason`, `pick_tier`; and `StageClassifier`'s hold rules (`consume_hold`, `set_hold`, its `process` and `score`). Its scoring tests |
+| `crates/libsy/src/algorithms/util/stage.rs` (1,571) | `src/scoring.rs`, `src/router.rs` | The constants, `dimensions_from_signal` (now `Signals::from_tool_signals`), `score_signal` (now `score_signals`), `override_reason`, `pick_tier`; and `StageClassifier`'s hold rules (`consume_hold`, `set_hold`, its `process` and `score`). Its scoring tests |
 | `crates/libsy/src/algorithms/stage.rs` (978) | `src/router.rs` | `StageRouterConfig::new` defaults, the threshold check in `build_stage_route`, `FallOpen` |
 | `crates/libsy/src/algorithms/fall_through.rs` (922) | `src/router.rs` | One state per session id and the one-hour expiry |
 | `crates/switchyard-translation/src/codecs/openai_chat/buffered.rs` (1,332) | `src/decode/openai_chat.rs` | The request half of `decode_request`, `role_from_openai`, `decode_openai_content`, `decode_openai_tool_call`, `parse_arguments`, `prepend_openai_reasoning_blocks` |

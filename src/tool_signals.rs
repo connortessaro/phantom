@@ -14,8 +14,10 @@
 // calls (`read_tool_call`, `read_output_is_ignored`, `recent_failures`); each
 // call's kind is decided once, when it is read, instead of twice. Reading the
 // Responses built-in tools' outputs moved to decode/openai_responses.rs. What a
-// web fetch or search tool returns (`FETCH_TOOL_NAMES`) is skipped like what a
-// read returns, so a fetched page that quotes an error does not move up.
+// web fetch or search tool returns (`FETCH_TOOL_NAMES`) goes through the same
+// check as a read's output (`read_output_is_ignored`): a fetched page that
+// quotes an error is skipped, but one that also names a nonzero exit status,
+// such as "exit code 2", counts in full.
 
 //! Tool-result signals read from the conversation history.
 //!
@@ -26,6 +28,7 @@
 //! into a tier.
 
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -240,7 +243,10 @@ enum ToolKind {
 }
 
 impl ToolSignals {
-    pub(crate) fn from_conversation(conversation: &Conversation, recent_window: usize) -> Self {
+    pub(crate) fn from_conversation(
+        conversation: &Conversation,
+        recent_window: NonZeroUsize,
+    ) -> Self {
         let mut call_kinds: Vec<ToolKind> = Vec::new();
         let mut results: Vec<(String, bool)> = Vec::new();
         let mut read_only_calls: HashSet<&str> = HashSet::new();
@@ -286,7 +292,7 @@ impl ToolSignals {
         }
 
         let (severity, repeated_failure) = recent_failures(&results, recent_window);
-        let recent_calls = &call_kinds[call_kinds.len().saturating_sub(recent_window)..];
+        let recent_calls = &call_kinds[call_kinds.len().saturating_sub(recent_window.get())..];
         let count = |kind| {
             recent_calls
                 .iter()
@@ -388,8 +394,8 @@ fn read_output_is_ignored(text: &str, is_error: bool) -> bool {
     !failed
 }
 
-fn recent_failures(results: &[(String, bool)], recent_window: usize) -> (f32, bool) {
-    let newest = &results[results.len().saturating_sub(recent_window.max(1))..];
+fn recent_failures(results: &[(String, bool)], recent_window: NonZeroUsize) -> (f32, bool) {
+    let newest = &results[results.len().saturating_sub(recent_window.get())..];
     let mut severity = 0.0f32;
     let mut fingerprints = Vec::new();
     let mut repeated_failure = false;

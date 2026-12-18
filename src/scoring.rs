@@ -3,8 +3,9 @@
 //
 // Modified by Phantom: from Switchyard's crates/libsy/src/algorithms/util/stage.rs,
 // kept the scoring constants, `Tier`, `DecisionSource`,
-// `CodingAgentDimensions` and `dimensions_from_signal` (now `Signals`), `score_signal`,
-// `OverrideReason`, `override_reason`, `pick_tier` and `ratio`. Removed the
+// `CodingAgentDimensions` and `dimensions_from_signal` (now `Signals`),
+// `score_signal` (now `score_signals`), `OverrideReason`, `override_reason`,
+// `pick_tier` and `ratio`. Removed the
 // capable-first picker (Phantom only uses efficient-first, so an undecided
 // turn always falls to Standard), the `new` tool category, handoff notes,
 // per-tier prompts, metrics and the async classifier. `StageClassifier`'s
@@ -22,7 +23,8 @@
 //!
 //! Signals are scored with fixed weights, summed, and `tanh`-squashed into
 //! `(-1, +1)`; `confidence` is the magnitude. The `confidence_threshold` dials
-//! how much corroboration a decisive pick needs (see [`score_signal`]).
+//! how much corroboration a decisive pick needs (see [`score_signals`] and
+//! [`pick_tier`]).
 
 use crate::tool_signals::ToolSignals;
 

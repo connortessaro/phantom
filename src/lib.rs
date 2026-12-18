@@ -24,5 +24,5 @@ mod tool_signals;
 
 pub use conversation::Format;
 pub use decode::DecodeError;
-pub use router::{Decision, RouteError, Router, Settings};
+pub use router::{ConfidenceThresholdOutOfRange, Decision, RouteError, Router, Settings};
 pub use scoring::{DecisionSource, OverrideReason, Signals, Tier};

@@ -28,6 +28,7 @@
 //! 4. falls back to Standard when nothing decided,
 //! 5. and starts a new hold when the request moved up.
 
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use moka::sync::Cache;
@@ -45,7 +46,9 @@ const MAX_SESSIONS: u64 = 10_000;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub confidence_threshold: f64,
-    pub recent_window: usize,
+    /// How many of the newest tool calls, and of the newest tool results, the
+    /// signals read.
+    pub recent_window: NonZeroUsize,
     pub capable_hold_turns: u32,
 }
 
@@ -78,13 +81,31 @@ impl std::fmt::Display for RouteError {
 
 impl std::error::Error for RouteError {}
 
+/// [`Router::new`] refuses a `confidence_threshold` outside 0 to 1, and NaN.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConfidenceThresholdOutOfRange {
+    pub confidence_threshold: f64,
+}
+
+impl std::fmt::Display for ConfidenceThresholdOutOfRange {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "confidence_threshold must be between 0 and 1, got {}",
+            self.confidence_threshold
+        )
+    }
+}
+
+impl std::error::Error for ConfidenceThresholdOutOfRange {}
+
 pub struct Router {
     settings: Settings,
     held_requests_by_session: Cache<String, u32>,
 }
 
 impl Router {
-    pub fn new(settings: Settings) -> Result<Self, String> {
+    pub fn new(settings: Settings) -> Result<Self, ConfidenceThresholdOutOfRange> {
         Self::with_session_limits(settings, SESSION_TTL, MAX_SESSIONS)
     }
 
@@ -92,12 +113,11 @@ impl Router {
         settings: Settings,
         session_ttl: Duration,
         max_sessions: u64,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, ConfidenceThresholdOutOfRange> {
         if !(0.0..=1.0).contains(&settings.confidence_threshold) {
-            return Err(format!(
-                "confidence_threshold must be between 0 and 1, got {}",
-                settings.confidence_threshold
-            ));
+            return Err(ConfidenceThresholdOutOfRange {
+                confidence_threshold: settings.confidence_threshold,
+            });
         }
         Ok(Self {
             settings,
@@ -219,7 +239,7 @@ mod tests {
 
     const BALANCED: Settings = Settings {
         confidence_threshold: 0.5,
-        recent_window: 3,
+        recent_window: NonZeroUsize::new(3).unwrap(),
         capable_hold_turns: 2,
     };
 
@@ -362,13 +382,24 @@ mod tests {
     }
 
     #[test]
-    fn a_threshold_outside_zero_to_one_is_refused() {
+    fn only_a_threshold_from_zero_to_one_is_accepted() {
         for threshold in [-0.1, 1.1, f64::NAN] {
             let settings = Settings {
                 confidence_threshold: threshold,
                 ..BALANCED
             };
-            assert!(Router::new(settings).is_err());
+            let error = Router::new(settings).err().expect("refused");
+            assert_eq!(
+                error.to_string(),
+                format!("confidence_threshold must be between 0 and 1, got {threshold}")
+            );
+        }
+        for threshold in [0.0, 1.0] {
+            let settings = Settings {
+                confidence_threshold: threshold,
+                ..BALANCED
+            };
+            assert!(Router::new(settings).is_ok());
         }
     }
 
