@@ -26,15 +26,18 @@
 //! how much corroboration a decisive pick needs (see [`score_signals`] and
 //! [`pick_tier`]).
 
-use crate::tool_signals::ToolSignals;
+use crate::tool_signals::{Severity, ToolSignals};
 
 const STALL_MIN_TURN_DEPTH: u32 = 8;
 const SCORE_GAIN: f64 = 5.0;
+/// The severity weight that counts as one signal: a hard failure's. This is
+/// the `f64` 0.7 and [`Severity::weight`] gives the `f32` 0.7, so a hard
+/// failure counts as 0.99999998 of a signal. Making the two the same type
+/// would move every score that has a failure in it.
 const HARD_SEVERITY: f64 = 0.7;
 const SIGNAL_UNIT: f64 = 0.10;
 const PRODUCTION_WEIGHT: f64 = 1.5;
 const CLEAN_PRODUCTION_WEIGHT: f64 = 1.2;
-const SEVERITY_CRITICAL: f32 = 1.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Tier {
@@ -72,7 +75,7 @@ impl DecisionSource {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Signals {
-    pub severity: f64,
+    pub severity: Severity,
     pub spinning: f64,
     pub exploring: f64,
     pub production_intensity: f64,
@@ -91,7 +94,7 @@ impl Signals {
         let exploring = deep_enough && no_production && investigating;
 
         Signals {
-            severity: f64::from(signal.severity),
+            severity: signal.severity,
             spinning: if spinning { 1.0 } else { 0.0 },
             exploring: if exploring { 1.0 } else { 0.0 },
             production_intensity: ratio(
@@ -127,13 +130,16 @@ pub(crate) enum PickOutcome {
 }
 
 fn score_signals(signals: &Signals) -> f64 {
-    let clean_production = if signals.production_intensity > 0.0 && signals.severity == 0.0 {
-        CLEAN_PRODUCTION_WEIGHT
-    } else {
-        0.0
-    };
+    let clean_production =
+        if signals.production_intensity > 0.0 && signals.severity == Severity::NoFailure {
+            CLEAN_PRODUCTION_WEIGHT
+        } else {
+            0.0
+        };
     let raw = SIGNAL_UNIT
-        * (signals.severity / HARD_SEVERITY + signals.spinning + signals.exploring
+        * (f64::from(signals.severity.weight()) / HARD_SEVERITY
+            + signals.spinning
+            + signals.exploring
             - PRODUCTION_WEIGHT * signals.production_intensity
             - clean_production);
     (SCORE_GAIN * raw).tanh()
@@ -143,7 +149,7 @@ fn override_reason(signal: &ToolSignals) -> Option<OverrideReason> {
     if signal.compacted {
         return Some(OverrideReason::Compaction);
     }
-    if signal.severity >= SEVERITY_CRITICAL {
+    if signal.severity == Severity::Critical {
         return Some(OverrideReason::CriticalError);
     }
     signal
@@ -205,7 +211,7 @@ mod tests {
     #[test]
     fn critical_severity_overrides_to_frontier() {
         let signal = ToolSignals {
-            severity: SEVERITY_CRITICAL,
+            severity: Severity::Critical,
             turn_depth: 1,
             ..Default::default()
         };
@@ -219,7 +225,7 @@ mod tests {
     fn compaction_overrides_to_frontier_ahead_of_other_reasons() {
         let signal = ToolSignals {
             compacted: true,
-            severity: SEVERITY_CRITICAL,
+            severity: Severity::Critical,
             turn_depth: 1,
             ..Default::default()
         };
@@ -232,7 +238,7 @@ mod tests {
     #[test]
     fn repeated_failure_overrides_to_frontier() {
         let signal = ToolSignals {
-            severity: HARD_SEVERITY as f32,
+            severity: Severity::Hard,
             repeated_failure: true,
             ..Default::default()
         };
@@ -245,7 +251,7 @@ mod tests {
     #[test]
     fn one_signal_scores_below_half() {
         let signal = ToolSignals {
-            severity: HARD_SEVERITY as f32,
+            severity: Severity::Hard,
             turn_depth: 1,
             ..Default::default()
         };
@@ -261,7 +267,7 @@ mod tests {
             (
                 "hard error alone",
                 ToolSignals {
-                    severity: HARD_SEVERITY as f32,
+                    severity: Severity::Hard,
                     turn_depth: 1,
                     ..Default::default()
                 },
@@ -270,7 +276,7 @@ mod tests {
             (
                 "hard error plus stall",
                 ToolSignals {
-                    severity: HARD_SEVERITY as f32,
+                    severity: Severity::Hard,
                     turn_depth: STALL_MIN_TURN_DEPTH,
                     ..Default::default()
                 },
@@ -308,7 +314,7 @@ mod tests {
     #[test]
     fn pick_tier_treats_the_exact_threshold_score_as_undecided() {
         let signal = ToolSignals {
-            severity: HARD_SEVERITY as f32,
+            severity: Severity::Hard,
             turn_depth: 1,
             ..Default::default()
         };
@@ -363,7 +369,7 @@ mod tests {
     fn production_after_a_recent_error_stays_undecided() {
         let signal = ToolSignals {
             turn_depth: STALL_MIN_TURN_DEPTH,
-            severity: 0.3,
+            severity: Severity::Soft,
             recent_write_count: 1,
             ..Default::default()
         };
@@ -372,7 +378,7 @@ mod tests {
 
     #[test]
     fn production_never_moves_up() {
-        for severity in [0.0, 0.3, HARD_SEVERITY as f32] {
+        for severity in [Severity::NoFailure, Severity::Soft, Severity::Hard] {
             for writes in 1..=3 {
                 for reads in 0..=3 {
                     let signal = ToolSignals {
@@ -385,7 +391,7 @@ mod tests {
                     let score = score_signal(&signal);
                     assert!(
                         score < 0.5,
-                        "severity {severity}, {writes} writes, {reads} reads: {score}"
+                        "severity {severity:?}, {writes} writes, {reads} reads: {score}"
                     );
                 }
             }
@@ -395,7 +401,7 @@ mod tests {
     #[test]
     fn a_lower_threshold_moves_up_on_one_hard_error() {
         let signal = ToolSignals {
-            severity: HARD_SEVERITY as f32,
+            severity: Severity::Hard,
             turn_depth: 3,
             ..Default::default()
         };
@@ -405,8 +411,13 @@ mod tests {
         }
     }
 
-    /// The severities the error table assigns, from none to critical.
-    const SEVERITIES_IN_ORDER: [f32; 4] = [0.0, 0.3, HARD_SEVERITY as f32, SEVERITY_CRITICAL];
+    /// Every severity, from none to critical.
+    const SEVERITIES_IN_ORDER: [Severity; 4] = [
+        Severity::NoFailure,
+        Severity::Soft,
+        Severity::Hard,
+        Severity::Critical,
+    ];
 
     /// Any signals a tool history can produce. The counts go past the usual
     /// window of three, as a wider window allows.
@@ -461,7 +472,7 @@ mod tests {
                 ..Default::default()
             };
             let critical_failure_in_a_stall = ToolSignals {
-                severity: SEVERITY_CRITICAL,
+                severity: Severity::Critical,
                 turn_depth: STALL_MIN_TURN_DEPTH,
                 ..Default::default()
             };

@@ -16,7 +16,9 @@
 // web fetch or search tool returns (`FETCH_TOOL_NAMES`) goes through the same
 // check as a read's output (`read_output_is_ignored`): a fetched page that
 // quotes an error is skipped, but one that also names a nonzero exit status,
-// such as "exit code 2", counts in full.
+// such as "exit code 2", counts in full. The error table names each kind of
+// error with an `ErrorKind` and each severity with a `Severity`, where
+// Switchyard used strings and floats.
 // The code is split by job: this file walks the conversation and keeps the
 // windowed counts, tool_signals/call_kinds.rs decides what each call did,
 // tool_signals/shell_commands.rs reads shell commands, and
@@ -41,13 +43,14 @@ use serde_json::Value;
 
 use crate::conversation::{ContentBlock, Conversation, Message, ToolResultOrigin};
 use call_kinds::{ToolKind, read_tool_call};
+pub use failures::Severity;
 use failures::{
-    HARD, classify_text, failure_fingerprint, has_nonzero_exit_status, is_missing_file,
+    error_kinds_in, failure_fingerprint, has_nonzero_exit_status, is_missing_file, worst_severity,
 };
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ToolSignals {
-    pub(crate) severity: f32,
+    pub(crate) severity: Severity,
     pub(crate) repeated_failure: bool,
     pub(crate) recent_edit_count: u32,
     pub(crate) recent_write_count: u32,
@@ -182,15 +185,15 @@ fn read_output_is_ignored(text: &str, is_error: bool) -> bool {
     !failed
 }
 
-fn recent_failures(results: &[(String, bool)], recent_window: NonZeroUsize) -> (f32, bool) {
+fn recent_failures(results: &[(String, bool)], recent_window: NonZeroUsize) -> (Severity, bool) {
     let newest = &results[results.len().saturating_sub(recent_window.get())..];
-    let mut severity = 0.0f32;
+    let mut severity = Severity::NoFailure;
     let mut fingerprints = Vec::new();
     let mut repeated_failure = false;
     for (text, is_error) in newest {
-        let (text_severity, _patterns) = classify_text(text);
+        let text_severity = worst_severity(&error_kinds_in(text));
         let result_severity = if *is_error {
-            text_severity.max(HARD)
+            text_severity.max(Severity::Hard)
         } else {
             text_severity
         };

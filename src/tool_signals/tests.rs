@@ -8,7 +8,7 @@
 // Responses decoder.
 
 use super::call_kinds::{ToolKind, call_kind, mcp_tool_name, split_qualified_name};
-use super::failures::{CRITICAL, HARD, SOFT, classify_text};
+use super::failures::{ErrorKind, error_kinds_in, worst_severity};
 use super::shell_commands::{MAX_RETRIEVAL_COMMAND_BYTES, command_is_retrieval, looks_like_a_read};
 use super::*;
 use crate::conversation::{Format, Message, Role, ToolCall, ToolResult};
@@ -70,27 +70,48 @@ fn result_text(text: &str) -> Message {
 
 #[test]
 fn clean_text_has_zero_severity() {
-    let (severity, patterns) = classify_text("everything went fine");
-    assert_eq!(severity, 0.0);
-    assert!(patterns.is_empty());
+    let kinds = error_kinds_in("everything went fine");
+    assert_eq!(worst_severity(&kinds), Severity::NoFailure);
+    assert!(kinds.is_empty());
 }
 
 #[test]
 fn structured_tool_failures_affect_recovery_signals() {
     for (text, severity) in [
-        (r#"{"output":"","exit_code":7,"error":null}"#, SOFT),
-        (r#"{"output":"","exit_code":-1,"error":null}"#, SOFT),
-        (r#"{"success":false,"error":"No matching text"}"#, HARD),
-        (r#"{"success":false,"error":null}"#, HARD),
+        (
+            r#"{"output":"","exit_code":7,"error":null}"#,
+            Severity::Soft,
+        ),
+        (
+            r#"{"output":"","exit_code":-1,"error":null}"#,
+            Severity::Soft,
+        ),
+        (
+            r#"{"success":false,"error":"No matching text"}"#,
+            Severity::Hard,
+        ),
+        (r#"{"success":false,"error":null}"#, Severity::Hard),
         (
             r#"{"error":"Overwrite refused","stale_write_blocked":true}"#,
-            HARD,
+            Severity::Hard,
         ),
-        (r#"{"output":"out of memory","exit_code":1}"#, CRITICAL),
-        (r#"{"output":"done","exit_code":0,"error":null}"#, 0.0),
-        (r#"{"success":true,"error":"  "}"#, 0.0),
-        (r#"{"output":"running","exit_code":null,"error":null}"#, 0.0),
-        (r#"{"output":{"success":false},"exit_code":0}"#, 0.0),
+        (
+            r#"{"output":"out of memory","exit_code":1}"#,
+            Severity::Critical,
+        ),
+        (
+            r#"{"output":"done","exit_code":0,"error":null}"#,
+            Severity::NoFailure,
+        ),
+        (r#"{"success":true,"error":"  "}"#, Severity::NoFailure),
+        (
+            r#"{"output":"running","exit_code":null,"error":null}"#,
+            Severity::NoFailure,
+        ),
+        (
+            r#"{"output":{"success":false},"exit_code":0}"#,
+            Severity::NoFailure,
+        ),
     ] {
         let warned = format!("{text}\n\n[Tool loop warning: repeated identical call]");
         let request = with_messages(vec![
@@ -101,27 +122,31 @@ fn structured_tool_failures_affect_recovery_signals() {
         let signal = ToolSignals::from_conversation(&request, WINDOW);
 
         assert_eq!(signal.severity, severity, "{text}");
-        assert_eq!(signal.repeated_failure, severity >= HARD, "{text}");
+        assert_eq!(
+            signal.repeated_failure,
+            severity >= Severity::Hard,
+            "{text}"
+        );
     }
 }
 
 #[test]
 fn traceback_is_hard() {
-    let (severity, patterns) = classify_text("Traceback (most recent call last):\n  ValueError");
-    assert_eq!(severity, HARD);
-    assert!(patterns.contains(&"traceback".to_string()));
+    let kinds = error_kinds_in("Traceback (most recent call last):\n  ValueError");
+    assert_eq!(worst_severity(&kinds), Severity::Hard);
+    assert!(kinds.contains(&ErrorKind::Traceback));
 }
 
 #[test]
 fn oom_is_critical() {
-    let (severity, _) = classify_text("Out of memory: kill process 1234");
-    assert_eq!(severity, CRITICAL);
+    let kinds = error_kinds_in("Out of memory: kill process 1234");
+    assert_eq!(worst_severity(&kinds), Severity::Critical);
 }
 
 #[test]
 fn connection_refused_is_hard() {
-    let (severity, _) = classify_text("Connection refused on port 8000");
-    assert_eq!(severity, HARD);
+    let kinds = error_kinds_in("Connection refused on port 8000");
+    assert_eq!(worst_severity(&kinds), Severity::Hard);
 }
 
 #[test]
@@ -158,30 +183,49 @@ fn structured_tool_failures_feed_error_and_recovery_signals() {
         result.is_error = Some(true);
         let mut request = with_messages(vec![result_text("5 passed in 0.12s"), failed.clone()]);
         let signals = ToolSignals::from_conversation(&request, window(3));
-        assert_eq!(signals.severity, HARD);
+        assert_eq!(signals.severity, Severity::Hard);
         assert!(!signals.repeated_failure);
 
         request.messages.push(failed);
         assert!(ToolSignals::from_conversation(&request, window(3)).repeated_failure);
         request.messages.push(result_text("5 passed in 0.12s"));
         let recovered = ToolSignals::from_conversation(&request, window(1));
-        assert_eq!(recovered.severity, 0.0);
+        assert_eq!(recovered.severity, Severity::NoFailure);
         assert!(!recovered.repeated_failure);
     }
 }
 
 #[test]
-fn severity_is_max_across_patterns() {
-    let (severity, _) = classify_text("exit code 1\nTraceback (most recent call last):");
-    assert_eq!(severity, HARD);
+fn a_worse_severity_weighs_more() {
+    let severities = [
+        Severity::NoFailure,
+        Severity::Soft,
+        Severity::Hard,
+        Severity::Critical,
+    ];
+    for worse in severities {
+        for other in severities {
+            assert_eq!(
+                worse.cmp(&other),
+                worse.weight().total_cmp(&other.weight()),
+                "{worse:?} against {other:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn severity_is_max_across_kinds() {
+    let kinds = error_kinds_in("exit code 1\nTraceback (most recent call last):");
+    assert_eq!(kinds, [ErrorKind::Traceback, ErrorKind::NonzeroExit]);
+    assert_eq!(worst_severity(&kinds), Severity::Hard);
 }
 
 #[test]
 fn codex_process_exit_zero_stays_clean() {
-    let (severity, patterns) =
-        classify_text("Chunk ID: abc\nProcess exited with code 0\nOutput:\nok");
-    assert_eq!(severity, 0.0);
-    assert!(!patterns.contains(&"exit_nonzero".to_string()));
+    let kinds = error_kinds_in("Chunk ID: abc\nProcess exited with code 0\nOutput:\nok");
+    assert_eq!(worst_severity(&kinds), Severity::NoFailure);
+    assert!(!kinds.contains(&ErrorKind::NonzeroExit));
 }
 
 #[test]
@@ -194,9 +238,13 @@ fn nonzero_exit_codes_are_soft_errors() {
         "exited with status 9",
     ];
     for case in cases {
-        let (severity, patterns) = classify_text(case);
-        assert_eq!(severity, SOFT, "expected soft severity for {case}");
-        assert!(patterns.contains(&"exit_nonzero".to_string()));
+        let kinds = error_kinds_in(case);
+        assert_eq!(
+            worst_severity(&kinds),
+            Severity::Soft,
+            "expected soft severity for {case}"
+        );
+        assert!(kinds.contains(&ErrorKind::NonzeroExit));
     }
 }
 
@@ -205,25 +253,29 @@ fn partial_process_failures_are_hard_errors() {
     let cases = [
         (
             "Process running with session ID 12\nOutput:\nerror[E0509]: cannot move out",
-            "compile_error",
+            ErrorKind::CompileError,
         ),
         (
             "Process exited with code 0\nOutput:\nTypeError: value is undefined\n    at main.js:1:2",
-            "runtime_exception",
+            ErrorKind::RuntimeException,
         ),
         (
             "Process running with session ID 13\nOutput:\npanic: runtime error: index out of range\n\ngoroutine 6 [running]:",
-            "runtime_panic",
+            ErrorKind::RuntimePanic,
         ),
         (
             "Process exited with code 0\nOutput:\nerror: patch failed: src/lib.rs:4\nerror: src/lib.rs: patch does not apply",
-            "patch_error",
+            ErrorKind::PatchError,
         ),
     ];
-    for (text, expected_pattern) in cases {
-        let (severity, patterns) = classify_text(text);
-        assert_eq!(severity, HARD, "expected hard severity for {text}");
-        assert!(patterns.iter().any(|pattern| pattern == expected_pattern));
+    for (text, expected_kind) in cases {
+        let kinds = error_kinds_in(text);
+        assert_eq!(
+            worst_severity(&kinds),
+            Severity::Hard,
+            "expected hard severity for {text}"
+        );
+        assert!(kinds.contains(&expected_kind));
     }
 }
 
@@ -235,17 +287,20 @@ fn trimmed_command_not_found_is_still_hard() {
         "/bin/sh: 1: git: not found",
     ];
     for text in cases {
-        let (severity, patterns) = classify_text(text);
-        assert_eq!(severity, HARD, "expected hard severity for {text}");
-        assert!(patterns.contains(&"cmd_not_found".to_string()));
+        let kinds = error_kinds_in(text);
+        assert_eq!(
+            worst_severity(&kinds),
+            Severity::Hard,
+            "expected hard severity for {text}"
+        );
+        assert!(kinds.contains(&ErrorKind::CommandNotFound));
     }
 }
 
 #[test]
 fn not_found_mid_sentence_stays_clean() {
-    let (severity, _) =
-        classify_text("Looking for config key, not found in environment, using default.");
-    assert_eq!(severity, 0.0);
+    let kinds = error_kinds_in("Looking for config key, not found in environment, using default.");
+    assert_eq!(worst_severity(&kinds), Severity::NoFailure);
 }
 
 #[test]
@@ -255,30 +310,34 @@ fn not_found_without_shell_separator_stays_clean() {
         "lookup finished, key not found",
         "GET /healthz -> 404 Not Found",
     ] {
-        let (severity, patterns) = classify_text(text);
-        assert_eq!(severity, 0.0, "expected clean classification for {text}");
-        assert!(!patterns.contains(&"cmd_not_found".to_string()));
+        let kinds = error_kinds_in(text);
+        assert_eq!(
+            worst_severity(&kinds),
+            Severity::NoFailure,
+            "expected clean classification for {text}"
+        );
+        assert!(!kinds.contains(&ErrorKind::CommandNotFound));
     }
 }
 
 #[test]
 fn source_text_that_names_exceptions_stays_clean() {
     let text = "pub enum TypeError: this is documentation\nlet sample = 'panic: runtime error:';";
-    assert_eq!(classify_text(text).0, 0.0);
+    assert_eq!(error_kinds_in(text), []);
 }
 
 #[test]
 fn file_does_not_exist_is_hard() {
-    let (severity, patterns) =
-        classify_text("Error: File does not exist. Note: current working directory is /app.");
-    assert_eq!(severity, HARD);
-    assert!(patterns.contains(&"no_such_file".to_string()));
+    let kinds =
+        error_kinds_in("Error: File does not exist. Note: current working directory is /app.");
+    assert_eq!(worst_severity(&kinds), Severity::Hard);
+    assert!(kinds.contains(&ErrorKind::NoSuchFile));
 }
 
 #[test]
 fn bare_does_not_exist_stays_clean() {
-    let (severity, _) = classify_text("The directory does not exist yet, creating it now.");
-    assert_eq!(severity, 0.0);
+    let kinds = error_kinds_in("The directory does not exist yet, creating it now.");
+    assert_eq!(worst_severity(&kinds), Severity::NoFailure);
 }
 
 #[test]
@@ -316,19 +375,23 @@ fn retrieved_file_contents_are_ignored() {
         ]),
         WINDOW,
     );
-    assert_eq!(signal.severity, HARD);
+    assert_eq!(signal.severity, Severity::Hard);
 
     for (command, text, severity) in [
-        ("cat config.json", r#"{"error":"fixture data"}"#, 0.0),
+        (
+            "cat config.json",
+            r#"{"error":"fixture data"}"#,
+            Severity::NoFailure,
+        ),
         (
             "cat missing.json",
             r#"{"output":"","exit_code":7,"error":null}"#,
-            SOFT,
+            Severity::Soft,
         ),
         (
             "cat config.json && python check.py",
             r#"{"error":"check rejected"}"#,
-            HARD,
+            Severity::Hard,
         ),
     ] {
         let request = with_messages(vec![
@@ -370,9 +433,9 @@ fn shell_reads_are_ignored_but_keep_their_window_slot() {
             ],
         );
         let signal = ToolSignals::from_conversation(&request, window(2));
-        assert_eq!(signal.severity, HARD, "{command}");
+        assert_eq!(signal.severity, Severity::Hard, "{command}");
         let signal = ToolSignals::from_conversation(&request, window(1));
-        assert_eq!(signal.severity, 0.0, "{command}");
+        assert_eq!(signal.severity, Severity::NoFailure, "{command}");
     }
 }
 
@@ -407,7 +470,7 @@ fn shell_commands_that_run_code_keep_signals() {
     ] {
         let request = call_with_result(bash(command), result_text("MemoryError"));
         let signal = ToolSignals::from_conversation(&request, WINDOW);
-        assert_eq!(signal.severity, CRITICAL, "{command}");
+        assert_eq!(signal.severity, Severity::Critical, "{command}");
     }
 }
 
@@ -428,7 +491,15 @@ fn failed_reads_signal_unless_the_file_is_missing() {
         call_with_result(bash("python missing.txt"), failed(missing)),
     ]
     .map(|request| ToolSignals::from_conversation(&request, WINDOW).severity);
-    assert_eq!(severities, [0.0, 0.0, CRITICAL, HARD]);
+    assert_eq!(
+        severities,
+        [
+            Severity::NoFailure,
+            Severity::NoFailure,
+            Severity::Critical,
+            Severity::Hard
+        ]
+    );
 
     let request = call_with_result(
         bash("cat missing.json"),
@@ -436,7 +507,7 @@ fn failed_reads_signal_unless_the_file_is_missing() {
     );
     assert_eq!(
         ToolSignals::from_conversation(&request, WINDOW).severity,
-        0.0
+        Severity::NoFailure
     );
 }
 
@@ -450,8 +521,14 @@ fn codex_read_status_comes_from_the_header() {
         ToolSignals::from_conversation(&call_with_result(call, result_text(&output)), WINDOW)
             .severity
     };
-    assert_eq!(read("Chunk ID: abc\nProcess exited with code 0"), 0.0);
-    assert_eq!(read("Chunk ID: abc\nProcess exited with code 1"), CRITICAL);
+    assert_eq!(
+        read("Chunk ID: abc\nProcess exited with code 0"),
+        Severity::NoFailure
+    );
+    assert_eq!(
+        read("Chunk ID: abc\nProcess exited with code 1"),
+        Severity::Critical
+    );
 }
 
 #[test]
@@ -476,8 +553,8 @@ fn hermes_read_status_comes_from_exit_code() {
         )
         .severity
     };
-    assert_eq!(read(0), 0.0);
-    assert_eq!(read(1), CRITICAL);
+    assert_eq!(read(0), Severity::NoFailure);
+    assert_eq!(read(1), Severity::Critical);
 }
 
 #[test]
@@ -496,7 +573,16 @@ fn argv_commands_keep_word_boundaries() {
         json!(many_args),
     ]
     .map(|argv| signal(argv).severity);
-    assert_eq!(severities, [0.0, CRITICAL, 0.0, CRITICAL, CRITICAL]);
+    assert_eq!(
+        severities,
+        [
+            Severity::NoFailure,
+            Severity::Critical,
+            Severity::NoFailure,
+            Severity::Critical,
+            Severity::Critical
+        ]
+    );
     let read = signal(json!(["bash", "-lc", "sed -n 1,200p x"]));
     assert_eq!(read.recent_read_count, 1);
     let write = signal(json!(["bash", "-lc", "cd repo && mkdir x"]));
@@ -512,11 +598,11 @@ fn severity_is_windowed_over_recent_results() {
     ]);
     assert_eq!(
         ToolSignals::from_conversation(&request, window(3)).severity,
-        HARD
+        Severity::Hard
     );
     assert_eq!(
         ToolSignals::from_conversation(&request, window(1)).severity,
-        0.0
+        Severity::NoFailure
     );
 }
 
@@ -528,7 +614,7 @@ fn extract_openai_chat_tool_results() {
         result_text("Traceback (most recent call last):\n  ValueError"),
     ]);
     let signals = ToolSignals::from_conversation(&request, WINDOW);
-    assert_eq!(signals.severity, HARD);
+    assert_eq!(signals.severity, Severity::Hard);
     assert_eq!(signals.recent_edit_count, 1);
     assert_eq!(signals.turn_depth, 3);
 }
@@ -603,7 +689,7 @@ fn extract_anthropic_tool_results() {
         "Traceback (most recent call last):\n  ValueError",
     )]);
     let signals = ToolSignals::from_conversation(&request, WINDOW);
-    assert_eq!(signals.severity, HARD);
+    assert_eq!(signals.severity, Severity::Hard);
 }
 
 #[test]
@@ -613,7 +699,7 @@ fn extract_responses_api_tool_results() {
         result_text("file written successfully"),
     ]);
     let signals = ToolSignals::from_conversation(&request, WINDOW);
-    assert_eq!(signals.severity, 0.0);
+    assert_eq!(signals.severity, Severity::NoFailure);
     assert_eq!(signals.recent_write_count, 1);
 }
 
@@ -637,31 +723,50 @@ fn responses_builtin_tool_failures_escalate() {
                 "status": status,
                 "output": output,
             }),
-            if status == "failed" { HARD } else { 0.0 },
+            if status == "failed" {
+                Severity::Hard
+            } else {
+                Severity::NoFailure
+            },
         ));
     }
     for (outcome, stdout, stderr, severity) in [
-        (json!({"type": "exit", "exit_code": 1}), "", "", SOFT),
-        (json!({"type": "exit", "exit_code": 1}), "", " \n", SOFT),
+        (
+            json!({"type": "exit", "exit_code": 1}),
+            "",
+            "",
+            Severity::Soft,
+        ),
+        (
+            json!({"type": "exit", "exit_code": 1}),
+            "",
+            " \n",
+            Severity::Soft,
+        ),
         (
             json!({"type": "exit", "exit_code": 1}),
             "",
             "command failed",
-            HARD,
+            Severity::Hard,
         ),
-        (json!({"type": "timeout"}), "", "", HARD),
-        (json!({"type": "exit", "exit_code": 0}), "done", "", 0.0),
+        (json!({"type": "timeout"}), "", "", Severity::Hard),
+        (
+            json!({"type": "exit", "exit_code": 0}),
+            "done",
+            "",
+            Severity::NoFailure,
+        ),
         (
             json!({"type": "exit", "exit_code": 0}),
             "Traceback (most recent call last):",
             "",
-            HARD,
+            Severity::Hard,
         ),
         (
             json!({"type": "exit", "exit_code": 0}),
             "",
             "Traceback (most recent call last):",
-            HARD,
+            Severity::Hard,
         ),
     ] {
         cases.push((
@@ -681,7 +786,7 @@ fn responses_builtin_tool_failures_escalate() {
         ToolSignals::from_conversation(&conversation, window(3))
     };
     for (raw, severity) in cases {
-        let is_error = severity >= HARD;
+        let is_error = severity >= Severity::Hard;
         let mut input: Vec<Value> = ["call_1", "call_2"]
             .into_iter()
             .map(|call_id| {
@@ -721,7 +826,7 @@ fn responses_builtin_tool_failures_escalate() {
             input.push(success.clone());
         }
         let recovered = responses_signals(&input);
-        assert_eq!(recovered.severity, 0.0, "{raw}");
+        assert_eq!(recovered.severity, Severity::NoFailure, "{raw}");
         assert!(!recovered.repeated_failure, "{raw}");
     }
 }
@@ -933,7 +1038,7 @@ fn recent_window_falls_back_to_full_history_when_short() {
 fn clean_tool_results_have_zero_severity() {
     let request = with_messages(vec![result_text("output ok"), result_text("another ok")]);
     let signals = ToolSignals::from_conversation(&request, WINDOW);
-    assert_eq!(signals.severity, 0.0);
+    assert_eq!(signals.severity, Severity::NoFailure);
 }
 
 #[test]
@@ -1182,27 +1287,33 @@ fn hermes_read_that_says_success_false_counts_its_output() {
         &call_with_result(call, result_text(&output.to_string())),
         WINDOW,
     );
-    assert_eq!(signals.severity, CRITICAL);
+    assert_eq!(signals.severity, Severity::Critical);
 }
 
 #[test]
 fn fetched_page_text_does_not_count_as_a_failure() {
     let page = "fatal runtime error: out of memory, raise the limit";
-    for name in ["web_fetch", "WebFetch", "WebSearch", "webfetch", "mcp__fetch__fetch"] {
+    for name in [
+        "web_fetch",
+        "WebFetch",
+        "WebSearch",
+        "webfetch",
+        "mcp__fetch__fetch",
+    ] {
         let request = call_with_result(call_named(name), result_text(page));
         let signal = ToolSignals::from_conversation(&request, WINDOW);
-        assert_eq!(signal.severity, 0.0, "{name}");
+        assert_eq!(signal.severity, Severity::NoFailure, "{name}");
         assert_eq!(signal.recent_read_count, 0, "{name}");
     }
     let request = call_with_result(bash("node build.js"), result_text(page));
     assert_eq!(
         ToolSignals::from_conversation(&request, WINDOW).severity,
-        CRITICAL
+        Severity::Critical
     );
     let request = call_with_result(call_named("run_tests"), result_text(page));
     assert_eq!(
         ToolSignals::from_conversation(&request, WINDOW).severity,
-        CRITICAL
+        Severity::Critical
     );
 }
 
@@ -1212,7 +1323,7 @@ fn fetched_page_that_names_a_nonzero_exit_status_counts_in_full() {
     let request = call_with_result(call_named("web_fetch"), result_text(page));
     assert_eq!(
         ToolSignals::from_conversation(&request, WINDOW).severity,
-        HARD
+        Severity::Hard
     );
 }
 

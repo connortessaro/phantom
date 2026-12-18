@@ -8,49 +8,113 @@
 
 //! How badly a tool result failed, read from its text.
 //!
-//! [`classify_text`] matches the text against the error table and a few
+//! [`error_kinds_in`] matches the text against the error table and a few
 //! line checks: compiler, runtime, patch and "not found" errors, and a
-//! nonzero exit status. [`failure_fingerprint`] reduces a failure to a form
-//! that matches when the same failure comes back.
+//! nonzero exit status. Each [`ErrorKind`] has one [`Severity`], and a result
+//! is as severe as its worst kind ([`worst_severity`]).
+//! [`failure_fingerprint`] reduces a failure to a form that matches when the
+//! same failure comes back.
 
 use serde_json::Value;
 
-pub(super) const SOFT: f32 = 0.3;
-pub(super) const HARD: f32 = 0.7;
-pub(super) const CRITICAL: f32 = 1.0;
+/// How badly a tool result failed. Each variant is worse than the one before,
+/// and the worst result among the newest few sets a request's severity.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Severity {
+    #[default]
+    NoFailure,
+    Soft,
+    Hard,
+    Critical,
+}
 
-static ERROR_PATTERNS: &[(&str, f32, &[&str])] = &[
+impl Severity {
+    /// The weight the score gives this severity: 0, 0.3, 0.7 or 1. The weights
+    /// are `f32`, so read as `f64` they keep the `f32` rounding: 0.7 reads as
+    /// 0.699999988.
+    pub fn weight(self) -> f32 {
+        match self {
+            Self::NoFailure => 0.0,
+            Self::Soft => 0.3,
+            Self::Hard => 0.7,
+            Self::Critical => 1.0,
+        }
+    }
+}
+
+/// A kind of error that a tool result's text shows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ErrorKind {
+    OutOfMemory,
+    ConnectionRefused,
+    Traceback,
+    ImportError,
+    CommandNotFound,
+    AssertionError,
+    ValueError,
+    SyntaxError,
+    Timeout,
+    NoSuchFile,
+    NonzeroExit,
+    /// A tool's JSON result says `"success": false` or holds an `error`.
+    ToolError,
+    CompileError,
+    RuntimeException,
+    RuntimePanic,
+    PatchError,
+}
+
+impl ErrorKind {
+    fn severity(self) -> Severity {
+        match self {
+            Self::OutOfMemory => Severity::Critical,
+            Self::ConnectionRefused
+            | Self::Traceback
+            | Self::ImportError
+            | Self::CommandNotFound
+            | Self::AssertionError
+            | Self::ValueError
+            | Self::SyntaxError
+            | Self::Timeout
+            | Self::NoSuchFile
+            | Self::ToolError
+            | Self::CompileError
+            | Self::RuntimeException
+            | Self::RuntimePanic
+            | Self::PatchError => Severity::Hard,
+            Self::NonzeroExit => Severity::Soft,
+        }
+    }
+}
+
+/// The phrases that show each kind of error in lowercased text.
+static ERROR_PATTERNS: &[(ErrorKind, &[&str])] = &[
     (
-        "oom",
-        CRITICAL,
+        ErrorKind::OutOfMemory,
         &["out of memory", "memoryerror", "cannot allocate memory"],
     ),
     (
-        "connection_refused",
-        HARD,
+        ErrorKind::ConnectionRefused,
         &[
             "connection refused",
             "connectionrefusederror",
             "econnrefused",
         ],
     ),
-    ("traceback", HARD, &["traceback (most recent call last)"]),
+    (ErrorKind::Traceback, &["traceback (most recent call last)"]),
     (
-        "import_error",
-        HARD,
+        ErrorKind::ImportError,
         &["modulenotfounderror:", "importerror:", "no module named "],
     ),
     (
-        "cmd_not_found",
-        HARD,
+        ErrorKind::CommandNotFound,
         &["command not found", "/usr/bin/env: "],
     ),
-    ("assertion", HARD, &["assertionerror"]),
-    ("value_error", HARD, &["valueerror:"]),
-    ("syntax_error", HARD, &["syntaxerror:"]),
+    (ErrorKind::AssertionError, &["assertionerror"]),
+    (ErrorKind::ValueError, &["valueerror:"]),
+    (ErrorKind::SyntaxError, &["syntaxerror:"]),
     (
-        "timeout",
-        HARD,
+        ErrorKind::Timeout,
         &[
             "timed out",
             "timeouterror",
@@ -59,15 +123,14 @@ static ERROR_PATTERNS: &[(&str, f32, &[&str])] = &[
         ],
     ),
     (
-        "no_such_file",
-        HARD,
+        ErrorKind::NoSuchFile,
         &[
             "filenotfounderror:",
             "no such file or directory",
             "file does not exist",
         ],
     ),
-    ("exit_nonzero", SOFT, &["returned non-zero"]),
+    (ErrorKind::NonzeroExit, &["returned non-zero"]),
 ];
 
 static NONZERO_EXIT_PHRASES: &[&str] = &[
@@ -83,16 +146,15 @@ pub(super) fn is_missing_file(text: &str) -> bool {
     lower.contains("no such file or directory") || lower.contains("file does not exist")
 }
 
-pub(super) fn classify_text(text: &str) -> (f32, Vec<String>) {
+/// The kinds of error the text shows, each once, in a fixed order: the
+/// table's kinds first, then those the other checks find.
+pub(super) fn error_kinds_in(text: &str) -> Vec<ErrorKind> {
     let lower = text.to_lowercase();
-    let mut patterns = Vec::new();
-    let mut severity: f32 = 0.0;
-    for (name, sev, substrings) in ERROR_PATTERNS {
-        if substrings.iter().any(|sub| lower.contains(sub)) {
-            patterns.push(name.to_string());
-            severity = severity.max(*sev);
-        }
-    }
+    let mut kinds: Vec<ErrorKind> = ERROR_PATTERNS
+        .iter()
+        .filter(|(_, phrases)| phrases.iter().any(|phrase| lower.contains(phrase)))
+        .map(|&(kind, _)| kind)
+        .collect();
     // Hermes can append a loop warning after the JSON result.
     let result = serde_json::Deserializer::from_str(text)
         .into_iter::<Value>()
@@ -104,31 +166,49 @@ pub(super) fn classify_text(text: &str) -> (f32, Vec<String>) {
         || result["error"]
             .as_str()
             .is_some_and(|error| !error.trim().is_empty());
-    if (nonzero_exit || has_nonzero_exit_status(&lower))
-        && !patterns.iter().any(|p| p == "exit_nonzero")
-    {
-        patterns.push("exit_nonzero".to_string());
-        severity = severity.max(SOFT);
-    }
-    for (name, matched) in [
-        ("tool_error", tool_error),
-        ("compile_error", has_compiler_diagnostic(&lower)),
-        ("runtime_exception", has_runtime_exception(&lower)),
-        ("runtime_panic", has_runtime_panic(&lower)),
-        ("patch_error", has_patch_failure(&lower)),
-        ("cmd_not_found", ends_with_not_found(&lower)),
+    for (kind, matched) in [
+        (
+            ErrorKind::NonzeroExit,
+            nonzero_exit || has_nonzero_exit_status(&lower),
+        ),
+        (ErrorKind::ToolError, tool_error),
+        (ErrorKind::CompileError, has_compiler_diagnostic(&lower)),
+        (ErrorKind::RuntimeException, has_runtime_exception(&lower)),
+        (ErrorKind::RuntimePanic, has_runtime_panic(&lower)),
+        (ErrorKind::PatchError, has_patch_failure(&lower)),
+        (ErrorKind::CommandNotFound, ends_with_not_found(&lower)),
     ] {
-        if matched && !patterns.iter().any(|pattern| pattern == name) {
-            patterns.push(name.to_string());
-            severity = severity.max(HARD);
+        if matched && !kinds.contains(&kind) {
+            kinds.push(kind);
         }
     }
-    (severity, patterns)
+    kinds
 }
 
-pub(super) fn failure_fingerprint(text: &str, is_error: bool) -> Option<String> {
-    let (severity, patterns) = classify_text(text);
-    if severity < HARD && !is_error {
+/// How badly a result that shows these kinds of error failed: the severity of
+/// its worst kind, or no failure when it shows none.
+pub(super) fn worst_severity(kinds: &[ErrorKind]) -> Severity {
+    kinds
+        .iter()
+        .map(|kind| kind.severity())
+        .max()
+        .unwrap_or_default()
+}
+
+/// A failure reduced to its kinds of error and its first diagnostic line, with
+/// paths and numbers blanked out, so that the same failure matches when it
+/// comes back.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct FailureFingerprint {
+    kinds: Vec<ErrorKind>,
+    diagnostic: String,
+}
+
+/// The fingerprint of a hard failure, or of any result the tool marked as an
+/// error. Other results have none.
+pub(super) fn failure_fingerprint(text: &str, is_error: bool) -> Option<FailureFingerprint> {
+    let kinds = error_kinds_in(text);
+    if worst_severity(&kinds) < Severity::Hard && !is_error {
         return None;
     }
 
@@ -138,8 +218,10 @@ pub(super) fn failure_fingerprint(text: &str, is_error: bool) -> Option<String> 
         .find(|line| is_failure_diagnostic(line))
         .or_else(|| lower.lines().find(|line| !line.trim().is_empty()))
         .unwrap_or_default();
-    let normalized = normalize_failure_text(diagnostic);
-    Some(format!("{}|{normalized}", patterns.join(",")))
+    Some(FailureFingerprint {
+        kinds,
+        diagnostic: normalize_failure_text(diagnostic),
+    })
 }
 
 fn is_failure_diagnostic(line: &str) -> bool {

@@ -245,6 +245,7 @@ mod tests {
     use crate::conversation::{
         ContentBlock, Message, Role, ToolCall, ToolResult, ToolResultOrigin,
     };
+    use crate::tool_signals::Severity;
     use proptest::collection::vec;
     use proptest::prelude::*;
     use serde_json::json;
@@ -389,7 +390,10 @@ mod tests {
         let mut router = Router::new(BALANCED).unwrap();
         let moved = router.route(&critical(), Some("s"));
         assert_eq!(moved.override_reason, Some(OverrideReason::CriticalError));
-        assert_eq!(moved.signals.map(|signals| signals.severity), Some(1.0));
+        assert_eq!(
+            moved.signals.map(|signals| signals.severity),
+            Some(Severity::Critical)
+        );
         let held = router.route(&quiet(), Some("s"));
         assert_eq!((held.signals, held.override_reason), (None, None));
     }

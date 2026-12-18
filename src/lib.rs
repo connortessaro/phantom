@@ -29,3 +29,4 @@ pub use scoring::{DecisionSource, OverrideReason, Signals, Tier};
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;
+pub use tool_signals::Severity;
