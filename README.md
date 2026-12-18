@@ -120,3 +120,15 @@ The code uses the [Apache 2.0 license](LICENSE). See [NOTICE](NOTICE) for attrib
 
 Each copied file keeps NVIDIA's copyright line and says at its top what
 Phantom changed.
+
+### Run the same router in WebAssembly
+
+Install the pinned Rust toolchain and run these commands after the native build.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --locked --lib --release --target wasm32-unknown-unknown
+node --test wasm.test.mjs
+```
+
+The [test](wasm.test.mjs) shows how to send a Chat Completions body to the module. Keep the UTF-8 input under 256 KiB. Pass each task's remaining hold into its next call. The module has no session cache or host imports.

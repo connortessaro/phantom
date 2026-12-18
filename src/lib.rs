@@ -26,3 +26,6 @@ pub use conversation::Format;
 pub use decode::DecodeError;
 pub use router::{ConfidenceThresholdOutOfRange, Decision, RouteError, Router, Settings};
 pub use scoring::{DecisionSource, OverrideReason, Signals, Tier};
+
+#[cfg(target_arch = "wasm32")]
+mod wasm;

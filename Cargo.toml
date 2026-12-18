@@ -13,6 +13,9 @@ license = "Apache-2.0"
 publish = false
 description = "Picks Standard or Frontier for one coding-agent request from its tool history"
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
 [dependencies]
 # Reads the request body. `preserve_order` keeps object keys in the order the
 # caller sent them, as Switchyard does: a tool output that is a JSON object
@@ -22,6 +25,8 @@ regex = "1"
 shlex = "2"
 # Decodes Anthropic tool ids that Switchyard encoded (decode/anthropic_messages.rs).
 base64 = "0.22"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 moka = { version = "0.12", features = ["sync"] }
 
 [profile.release]
