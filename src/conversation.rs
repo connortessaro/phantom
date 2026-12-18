@@ -9,11 +9,15 @@
 // `Role` has no `Tool` variant: a `ToolResult` records which kind of tool
 // produced it in its `origin` field.
 
-//! A conversation as the router sees it, the same for all three request formats.
+//! A conversation as the router sees it, one type for all three request formats.
 //!
 //! The decoders in `decode/` turn an OpenAI Chat Completions, OpenAI Responses
 //! or Anthropic Messages body into a [`Conversation`]. Everything after that
-//! reads only this shape.
+//! reads only this type. The formats still split a turn into messages in
+//! different ways: Chat and Responses give each parallel tool result its own
+//! message, Anthropic packs them into one, and Responses sends the agent's
+//! text apart from its calls. Code that measures how long a conversation ran
+//! counts turns, as `count_turns` in `tool_signals.rs` does.
 
 use serde_json::{Map, Value};
 
