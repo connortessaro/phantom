@@ -30,8 +30,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      # package.json has no dependencies, so the job installs none. build.mjs
+      # The one dependency is TypeScript, for `pnpm typecheck`. build.mjs
       # installs its own Rust toolchain for the three scripts below.
+      - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build

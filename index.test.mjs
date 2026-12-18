@@ -73,6 +73,33 @@ test("answers carry the four signals, and an override its reason", async () => {
   assert.equal((await scoreAuto(hard, "openai_chat")).signals.severity, 0.7);
 });
 
+test("each source's answer has the fields index.d.ts gives it, in order", async () => {
+  const { selectAuto, selectAutoWithHold, scoreAuto } = phantom;
+  const call = (id, command) => ({ role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name: "bash", arguments: JSON.stringify({ command }) } }] });
+  const result = (id, content) => ({ role: "tool", tool_call_id: id, content });
+  const quiet = [{ role: "user", content: "Fix the build" }];
+  const outOfMemory = [...quiet, call("c1", "make"), result("c1", "fatal runtime error: out of memory")];
+  const edited = [...quiet, call("c1", "sed -i 's/a/b/' src/app.ts"), result("c1", "")];
+  const fields = (answer) => Object.keys(answer);
+
+  const override = ["tier", "source", "signals", "override"];
+  const held = ["tier", "source"];
+  const dimensions = ["tier", "source", "confidence", "threshold", "signals"];
+  const fallOpen = ["tier", "source", "signals"];
+  assert.deepEqual(fields(await selectAuto(outOfMemory, "openai_chat", "fields")), override);
+  assert.deepEqual(fields(await selectAuto(quiet, "openai_chat", "fields")), held);
+  assert.deepEqual(fields(await selectAuto(edited, "openai_chat")), dimensions);
+  assert.deepEqual(fields(await selectAuto(quiet, "openai_chat")), fallOpen);
+  for (const [messages, heldRequests, expected] of [[outOfMemory, 0, override], [quiet, 1, held], [edited, 0, dimensions], [quiet, 0, fallOpen]])
+    assert.deepEqual(fields(await selectAutoWithHold(messages, "openai_chat", heldRequests)), [...expected, "heldRequests"]);
+
+  const overrideScore = await scoreAuto(outOfMemory, "openai_chat");
+  assert.deepEqual(fields(overrideScore), ["score", "source", "signals", "override"]);
+  assert.equal(overrideScore.score, null);
+  assert.deepEqual(fields(await scoreAuto(edited, "openai_chat")), ["score", "source", "signals"]);
+  assert.deepEqual(await scoreAuto(quiet, "openai_chat"), { score: 0, source: "fall_open", signals: { severity: 0, spinning: 0, exploring: 0, productionIntensity: 0 } });
+});
+
 test("selectAutoWithHold takes the hold in and gives the new one back", async () => {
   const { selectAutoWithHold } = phantom;
   const outOfMemory = [

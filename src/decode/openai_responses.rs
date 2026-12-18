@@ -273,7 +273,7 @@ fn decode_input(value: &Value, stored_state: bool) -> Result<Vec<Message>, Decod
                     role,
                     content: vec![ContentBlock::Unknown {
                         format: Format::OpenAiResponses,
-                        raw: Value::Object(item.clone()),
+                        raw: item.clone(),
                     }],
                 };
                 reader.flush_unattached_reasoning();
@@ -439,7 +439,7 @@ fn decode_responses_content(value: &Value) -> Vec<ContentBlock> {
                     }
                     _ => ContentBlock::Unknown {
                         format: Format::OpenAiResponses,
-                        raw: Value::Object(block.clone()),
+                        raw: block.clone(),
                     },
                 });
             }

@@ -112,11 +112,7 @@ fn is_known_role_name(name: &str) -> bool {
 fn text_from_blocks(content: &[ContentBlock], separator: &str) -> String {
     content
         .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } | ContentBlock::Refusal { text } => Some(text.as_str()),
-            ContentBlock::Unknown { raw, .. } => raw.as_str(),
-            _ => None,
-        })
+        .filter_map(ContentBlock::text)
         .collect::<Vec<_>>()
         .join(separator)
 }

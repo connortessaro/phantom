@@ -158,7 +158,7 @@ fn decode_anthropic_content_block(block: &Map<String, Value>, counter: usize) ->
         Some("input_image") | Some("image_url") => vec![ContentBlock::Media],
         _ => vec![ContentBlock::Unknown {
             format: Format::AnthropicMessages,
-            raw: Value::Object(block.clone()),
+            raw: block.clone(),
         }],
     }
 }
@@ -180,7 +180,7 @@ fn decode_tool_result_content(value: &Value) -> Vec<ContentBlock> {
                 Some("image") | Some("document") => ContentBlock::Media,
                 _ => ContentBlock::Unknown {
                     format: Format::AnthropicMessages,
-                    raw: Value::Object(block.clone()),
+                    raw: block.clone(),
                 },
             })
             .collect(),
