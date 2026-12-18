@@ -34,13 +34,7 @@ pub struct RouteDecision {
 
 #[napi(object)]
 pub struct RouteDecisionWithHold {
-    pub tier: String,
-    pub source: String,
-    pub confidence: Option<f64>,
-    pub threshold: Option<f64>,
-    pub signals: Option<RouteSignals>,
-    #[napi(js_name = "override")]
-    pub override_reason: Option<String>,
+    pub decision: RouteDecision,
     pub held_requests: u32,
 }
 
@@ -91,7 +85,7 @@ impl Router {
                 .inner
                 .route_request(format, &body, session_id.as_deref())
                 .map_err(|error| Error::from_reason(error.to_string()))?;
-            Ok(route_decision(decision))
+            Ok(RouteDecision::from(decision))
         })
     }
 
@@ -108,14 +102,8 @@ impl Router {
                 .inner
                 .route_with_hold(format, &body, held_requests)
                 .map_err(|error| Error::from_reason(error.to_string()))?;
-            let decision = route_decision(decision);
             Ok(RouteDecisionWithHold {
-                tier: decision.tier,
-                source: decision.source,
-                confidence: decision.confidence,
-                threshold: decision.threshold,
-                signals: decision.signals,
-                override_reason: decision.override_reason,
+                decision: RouteDecision::from(decision),
                 held_requests,
             })
         })
@@ -133,21 +121,34 @@ fn read_request(format: &str, body_json: &str) -> Result<(Format, serde_json::Va
     Ok((format, body))
 }
 
-fn route_decision(decision: Decision) -> RouteDecision {
-    RouteDecision {
-        tier: decision.tier.as_str().to_string(),
-        source: decision.source.as_str().to_string(),
-        confidence: decision.confidence,
-        threshold: decision.threshold,
-        signals: decision.signals.map(|signals| RouteSignals {
-            severity: as_written(signals.severity.weight()),
-            spinning: signals.spinning,
-            exploring: signals.exploring,
-            production_intensity: signals.production_intensity,
-        }),
-        override_reason: decision
-            .override_reason
-            .map(|reason| reason.as_str().to_string()),
+/// JavaScript gets one object for every kind of decision: the fields a kind
+/// does not have are left out.
+impl From<Decision> for RouteDecision {
+    fn from(decision: Decision) -> Self {
+        let (confidence, threshold, signals, override_reason) = match decision {
+            Decision::HeldOnFrontier => (None, None, None, None),
+            Decision::Override { reason, signals } => (None, None, Some(signals), Some(reason)),
+            Decision::Scored {
+                confidence,
+                threshold,
+                signals,
+                ..
+            } => (Some(confidence), Some(threshold), Some(signals), None),
+            Decision::FallOpen { signals } => (None, None, Some(signals), None),
+        };
+        RouteDecision {
+            tier: decision.tier().as_str().to_string(),
+            source: decision.source_name().to_string(),
+            confidence,
+            threshold,
+            signals: signals.map(|signals| RouteSignals {
+                severity: as_written(signals.severity.weight()),
+                spinning: signals.spinning,
+                exploring: signals.exploring,
+                production_intensity: signals.production_intensity,
+            }),
+            override_reason: override_reason.map(|reason| reason.as_str().to_string()),
+        }
     }
 }
 

@@ -25,8 +25,8 @@ mod tool_signals;
 pub use conversation::Format;
 pub use decode::DecodeError;
 pub use router::{ConfidenceThresholdOutOfRange, Decision, RouteError, Router, Settings};
-pub use scoring::{DecisionSource, OverrideReason, Signals, Tier};
+pub use scoring::{OverrideReason, Signals, Tier};
+pub use tool_signals::Severity;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;
-pub use tool_signals::Severity;

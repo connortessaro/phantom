@@ -84,8 +84,8 @@ async function selectAutoWithHold(messages, format = "openai_chat", heldRequests
   if (!Number.isInteger(heldRequests) || heldRequests < 0) throw TypeError("heldRequests must be a whole number, 0 or more");
   const level = presetName(sensitivity);
   const body = requestBody(messages, format);
-  const decision = router(level, SENSITIVITY[level]).routeWithHold(String(format), body, heldRequests);
-  return { ...answerFrom(decision), heldRequests: decision.heldRequests };
+  const routed = router(level, SENSITIVITY[level]).routeWithHold(String(format), body, heldRequests);
+  return { ...answerFrom(routed.decision), heldRequests: routed.heldRequests };
 }
 
 async function scoreAuto(messages, format = "openai_chat") {

@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Modified by Phantom: from Switchyard's crates/libsy/src/algorithms/util/stage.rs,
-// kept the scoring constants, `Tier`, `DecisionSource`,
+// kept the scoring constants, `Tier`,
 // `CodingAgentDimensions` and `dimensions_from_signal` (now `Signals`),
 // `score_signal` (now `score_signals`), `OverrideReason`, `override_reason`,
-// `pick_tier` and `ratio`. Removed the
+// `pick_tier` and `ratio`. `DecisionSource` became the variants of
+// router.rs's `Decision`, each holding what its answer was decided on. Removed the
 // capable-first picker (Phantom only uses efficient-first, so an undecided
 // turn always falls to Standard), the `new` tool category, handoff notes,
 // per-tier prompts, metrics and the async classifier. `StageClassifier`'s
@@ -50,25 +51,6 @@ impl Tier {
         match self {
             Self::Standard => "standard",
             Self::Frontier => "frontier",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DecisionSource {
-    Override,
-    HeldOnFrontier,
-    Dimensions,
-    FallOpen,
-}
-
-impl DecisionSource {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Override => "override",
-            Self::HeldOnFrontier => "capable_hold",
-            Self::Dimensions => "dimensions",
-            Self::FallOpen => "fall_open",
         }
     }
 }

@@ -37,7 +37,7 @@ use serde_json::Value;
 
 use crate::conversation::{Conversation, Format};
 use crate::decode::{DecodeError, decode};
-use crate::scoring::{DecisionSource, OverrideReason, PickOutcome, Signals, Tier, pick_tier};
+use crate::scoring::{OverrideReason, PickOutcome, Signals, Tier, pick_tier};
 use crate::tool_signals::ToolSignals;
 
 /// Matches Switchyard's `SESSION_STATE_TTL`.
@@ -53,14 +53,49 @@ pub struct Settings {
     pub capable_hold_turns: u32,
 }
 
+/// The router's answer for one request, and why. Each kind of answer carries
+/// what it was decided on, and nothing else.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Decision {
-    pub tier: Tier,
-    pub source: DecisionSource,
-    pub confidence: Option<f64>,
-    pub threshold: Option<f64>,
-    pub signals: Option<Signals>,
-    pub override_reason: Option<OverrideReason>,
+pub enum Decision {
+    /// Frontier, because an earlier move up still holds the session there. No
+    /// signals were read.
+    HeldOnFrontier,
+    /// Frontier, because one signal settles it alone.
+    Override {
+        reason: OverrideReason,
+        signals: Signals,
+    },
+    /// The tier the score points to, because its confidence passed the
+    /// threshold.
+    Scored {
+        tier: Tier,
+        confidence: f64,
+        threshold: f64,
+        signals: Signals,
+    },
+    /// Standard, because nothing decided.
+    FallOpen { signals: Signals },
+}
+
+impl Decision {
+    /// The tier this answer sends the request to.
+    pub fn tier(self) -> Tier {
+        match self {
+            Self::HeldOnFrontier | Self::Override { .. } => Tier::Frontier,
+            Self::Scored { tier, .. } => tier,
+            Self::FallOpen { .. } => Tier::Standard,
+        }
+    }
+
+    /// What the Node add-on calls this kind of answer, in its `source` field.
+    pub fn source_name(self) -> &'static str {
+        match self {
+            Self::HeldOnFrontier => "capable_hold",
+            Self::Override { .. } => "override",
+            Self::Scored { .. } => "dimensions",
+            Self::FallOpen { .. } => "fall_open",
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -195,45 +230,22 @@ fn session_key(raw: Option<&str>) -> Result<Option<&str>, RouteError> {
 fn decide(settings: &Settings, held_requests: &mut u32, conversation: &Conversation) -> Decision {
     if *held_requests > 0 {
         *held_requests -= 1;
-        return Decision {
-            tier: Tier::Frontier,
-            source: DecisionSource::HeldOnFrontier,
-            confidence: None,
-            threshold: None,
-            signals: None,
-            override_reason: None,
-        };
+        return Decision::HeldOnFrontier;
     }
     let tool_signals = ToolSignals::from_conversation(conversation, settings.recent_window);
     let signals = Signals::from_tool_signals(&tool_signals);
     let threshold = settings.confidence_threshold;
     let decision = match pick_tier(&tool_signals, &signals, threshold) {
-        PickOutcome::Override(reason) => Decision {
-            tier: Tier::Frontier,
-            source: DecisionSource::Override,
-            confidence: None,
-            threshold: None,
-            signals: Some(signals),
-            override_reason: Some(reason),
-        },
-        PickOutcome::Scored { tier, confidence } => Decision {
+        PickOutcome::Override(reason) => Decision::Override { reason, signals },
+        PickOutcome::Scored { tier, confidence } => Decision::Scored {
             tier,
-            source: DecisionSource::Dimensions,
-            confidence: Some(confidence),
-            threshold: Some(threshold),
-            signals: Some(signals),
-            override_reason: None,
+            confidence,
+            threshold,
+            signals,
         },
-        PickOutcome::Undecided => Decision {
-            tier: Tier::Standard,
-            source: DecisionSource::FallOpen,
-            confidence: None,
-            threshold: None,
-            signals: Some(signals),
-            override_reason: None,
-        },
+        PickOutcome::Undecided => Decision::FallOpen { signals },
     };
-    if decision.tier == Tier::Frontier {
+    if decision.tier() == Tier::Frontier {
         *held_requests = settings.capable_hold_turns;
     }
     decision
@@ -307,16 +319,29 @@ mod tests {
     ) -> Vec<&'static str> {
         requests
             .iter()
-            .map(|request| router.route(request, session).source.as_str())
+            .map(|request| router.route(request, session).source_name())
             .collect()
+    }
+
+    /// The signals a decision was made on. A held request reads none.
+    fn signals_weighed(decision: Decision) -> Option<Signals> {
+        match decision {
+            Decision::HeldOnFrontier => None,
+            Decision::Override { signals, .. }
+            | Decision::Scored { signals, .. }
+            | Decision::FallOpen { signals } => Some(signals),
+        }
     }
 
     #[test]
     fn a_new_request_with_no_tool_activity_falls_open_to_standard() {
         let mut router = Router::new(BALANCED).unwrap();
         let decision = router.route(&quiet(), None);
-        assert_eq!(decision.tier, Tier::Standard);
-        assert_eq!(decision.source, DecisionSource::FallOpen);
+        assert_eq!(decision.tier(), Tier::Standard);
+        assert!(
+            matches!(decision, Decision::FallOpen { .. }),
+            "{decision:?}"
+        );
     }
 
     #[test]
@@ -375,27 +400,32 @@ mod tests {
             result("c1", "Traceback (most recent call last):\nError"),
         ]);
         let decision = router.route(&hard_error, None);
-        assert_eq!(decision.tier, Tier::Frontier);
-        assert_eq!(decision.source, DecisionSource::Dimensions);
-        assert_eq!(decision.threshold, Some(0.2));
-        assert!(
-            decision
-                .confidence
-                .is_some_and(|confidence| confidence > 0.2)
-        );
+        let Decision::Scored {
+            tier,
+            confidence,
+            threshold,
+            ..
+        } = decision
+        else {
+            panic!("expected a scored decision: {decision:?}");
+        };
+        assert_eq!(tier, Tier::Frontier);
+        assert_eq!(threshold, 0.2);
+        assert!(confidence > 0.2, "{confidence}");
     }
 
     #[test]
     fn a_decision_names_its_override_and_carries_the_signals_it_weighed() {
         let mut router = Router::new(BALANCED).unwrap();
         let moved = router.route(&critical(), Some("s"));
-        assert_eq!(moved.override_reason, Some(OverrideReason::CriticalError));
-        assert_eq!(
-            moved.signals.map(|signals| signals.severity),
-            Some(Severity::Critical)
-        );
+        let Decision::Override { reason, signals } = moved else {
+            panic!("expected an override: {moved:?}");
+        };
+        assert_eq!(reason, OverrideReason::CriticalError);
+        assert_eq!(signals.severity, Severity::Critical);
         let held = router.route(&quiet(), Some("s"));
-        assert_eq!((held.signals, held.override_reason), (None, None));
+        assert_eq!(held, Decision::HeldOnFrontier);
+        assert_eq!(signals_weighed(held), None);
     }
 
     #[test]
@@ -497,7 +527,10 @@ mod tests {
         let (decision, held) = router
             .route_with_hold(Format::OpenAiChat, &critical_body(), 0)
             .unwrap();
-        assert_eq!(decision.source, DecisionSource::Override);
+        assert!(
+            matches!(decision, Decision::Override { .. }),
+            "{decision:?}"
+        );
         assert_eq!(held, BALANCED.capable_hold_turns);
     }
 
@@ -507,8 +540,8 @@ mod tests {
         let (decision, held) = router
             .route_with_hold(Format::OpenAiChat, &quiet_body(), 2)
             .unwrap();
-        assert_eq!(decision.tier, Tier::Frontier);
-        assert_eq!(decision.source, DecisionSource::HeldOnFrontier);
+        assert_eq!(decision, Decision::HeldOnFrontier);
+        assert_eq!(decision.tier(), Tier::Frontier);
         assert_eq!(held, 1);
     }
 
@@ -518,7 +551,10 @@ mod tests {
         let (decision, held) = router
             .route_with_hold(Format::OpenAiChat, &quiet_body(), 0)
             .unwrap();
-        assert_eq!(decision.source, DecisionSource::FallOpen);
+        assert!(
+            matches!(decision, Decision::FallOpen { .. }),
+            "{decision:?}"
+        );
         assert_eq!(held, 0);
     }
 
@@ -766,8 +802,8 @@ mod tests {
         for format in FORMATS {
             let body = body_in(format, &six_parallel_calls());
             let (decision, _) = router.route_with_hold(format, &body, 0).unwrap();
-            assert_eq!(decision.tier, Tier::Standard, "{format:?}");
-            let spinning = decision.signals.map(|signals| signals.spinning);
+            assert_eq!(decision.tier(), Tier::Standard, "{format:?}");
+            let spinning = signals_weighed(decision).map(|signals| signals.spinning);
             assert_eq!(spinning, Some(0.0), "{format:?}");
         }
     }
@@ -853,12 +889,11 @@ mod tests {
             let mut held = held_before;
             let decision = decide(&settings, &mut held, &request);
             if held_before > 0 {
-                prop_assert_eq!(decision.source, DecisionSource::HeldOnFrontier);
-                prop_assert_eq!(decision.tier, Tier::Frontier);
+                prop_assert_eq!(decision, Decision::HeldOnFrontier);
                 prop_assert_eq!(held, held_before - 1);
             } else {
-                prop_assert_ne!(decision.source, DecisionSource::HeldOnFrontier);
-                let hold_started = match decision.tier {
+                prop_assert_ne!(decision, Decision::HeldOnFrontier);
+                let hold_started = match decision.tier() {
                     Tier::Frontier => settings.capable_hold_turns,
                     Tier::Standard => 0,
                 };
@@ -876,17 +911,10 @@ mod tests {
             for request in &requests {
                 let expected = if held > 0 {
                     held -= 1;
-                    Decision {
-                        tier: Tier::Frontier,
-                        source: DecisionSource::HeldOnFrontier,
-                        confidence: None,
-                        threshold: None,
-                        signals: None,
-                        override_reason: None,
-                    }
+                    Decision::HeldOnFrontier
                 } else {
                     let scored = router.route(request, None);
-                    if scored.tier == Tier::Frontier {
+                    if scored.tier() == Tier::Frontier {
                         held = settings.capable_hold_turns;
                     }
                     scored
