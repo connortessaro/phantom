@@ -8,7 +8,7 @@
 // Responses decoder.
 
 use super::*;
-use crate::conversation::{Format, Message, ToolResult};
+use crate::conversation::{Format, Message, Role, ToolResult};
 use serde_json::json;
 
 const WINDOW: usize = 3;
@@ -53,6 +53,7 @@ fn result_text(text: &str) -> Message {
                 text: text.to_string(),
             }],
             is_error: None,
+            origin: ToolResultOrigin::AgentDefinedTool,
         })],
     }
 }
@@ -288,6 +289,7 @@ fn retrieved_file_contents_are_ignored() {
                 text: text.to_string(),
             }],
             is_error: None,
+            origin: ToolResultOrigin::AgentDefinedTool,
         })],
     };
     let signal = ToolSignals::from_conversation(

@@ -32,7 +32,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Map, Value};
 
-use crate::conversation::{ContentBlock, Conversation, Role, ToolCall};
+use crate::conversation::{ContentBlock, Conversation, ToolCall, ToolResultOrigin};
 
 const SOFT: f32 = 0.3;
 const HARD: f32 = 0.7;
@@ -268,16 +268,24 @@ impl ToolSignals {
                             .collect::<Vec<_>>()
                             .join("\n");
                         let is_error = result.is_error == Some(true);
-                        if message.role == Role::Tool {
-                            results.push((text, is_error));
-                        } else if read_only_calls.contains(result.tool_call_id.as_str())
-                            && read_output_is_ignored(&text, is_error)
-                        {
-                            if !text.is_empty() {
-                                results.push((String::new(), false));
+                        match result.origin {
+                            // A built-in call stays an unknown block, so no read
+                            // check applies. Each output takes a window slot, even
+                            // an empty one, so clean runs push older failures out.
+                            ToolResultOrigin::ResponsesBuiltInTool => {
+                                results.push((text, is_error));
                             }
-                        } else if !text.is_empty() || is_error {
-                            results.push((text, is_error));
+                            ToolResultOrigin::AgentDefinedTool => {
+                                if read_only_calls.contains(result.tool_call_id.as_str())
+                                    && read_output_is_ignored(&text, is_error)
+                                {
+                                    if !text.is_empty() {
+                                        results.push((String::new(), false));
+                                    }
+                                } else if !text.is_empty() || is_error {
+                                    results.push((text, is_error));
+                                }
+                            }
                         }
                     }
                     _ => {}

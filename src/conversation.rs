@@ -6,6 +6,8 @@
 // the router reads. Images, audio, files and reasoning keep no payload, tools,
 // sampling, output and preservation fields are gone, and the Codex tool
 // namespaces have their own field instead of living in a provider extension map.
+// `Role` has no `Tool` variant: a `ToolResult` records which kind of tool
+// produced it in its `origin` field.
 
 //! A conversation as the router sees it, the same for all three request formats.
 //!
@@ -44,7 +46,6 @@ pub struct Conversation {
 pub enum Role {
     User,
     Assistant,
-    Tool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -92,4 +93,18 @@ pub struct ToolResult {
     pub tool_call_id: String,
     pub content: Vec<ContentBlock>,
     pub is_error: Option<bool>,
+    pub origin: ToolResultOrigin,
+}
+
+/// Which kind of tool produced a [`ToolResult`]. `tool_signals.rs` reads the
+/// two kinds differently.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ToolResultOrigin {
+    /// A function or custom tool the agent defined. Its call is a
+    /// [`ContentBlock::ToolCall`] with the same id.
+    AgentDefinedTool,
+    /// An OpenAI Responses built-in tool (`shell_call_output`,
+    /// `apply_patch_call_output`). Its call stays a [`ContentBlock::Unknown`],
+    /// and the decoder built the text and the failure flag from the item.
+    ResponsesBuiltInTool,
 }

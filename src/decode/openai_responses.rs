@@ -16,7 +16,8 @@
 // built-in shell and apply_patch tools become tool results here
 // (`shell_call_output`, `apply_patch_call_output`), with the text and failure
 // flag Switchyard's libsy/src/algorithms/util/tool_signals.rs read from the
-// raw items; Switchyard kept them as unknown blocks.
+// raw items; Switchyard kept them as unknown blocks. They sit in user messages
+// and carry `ToolResultOrigin::ResponsesBuiltInTool`.
 
 //! Reads an OpenAI Responses body (`{"input": [...]}` or `{"input": "text"}`).
 //!
@@ -33,7 +34,7 @@ use super::{
     object, string_value, text_from_blocks, unsupported_role,
 };
 use crate::conversation::{
-    ContentBlock, Conversation, Format, Message, Role, ToolCall, ToolResult,
+    ContentBlock, Conversation, Format, Message, Role, ToolCall, ToolResult, ToolResultOrigin,
 };
 
 pub(super) fn decode(body: &Value) -> Result<Conversation, DecodeError> {
@@ -218,6 +219,7 @@ fn decode_input(value: &Value, stored_state: bool) -> Result<Vec<Message>, Decod
                     tool_call_id,
                     content,
                     is_error: None,
+                    origin: ToolResultOrigin::AgentDefinedTool,
                 });
             }
             Some("custom_tool_call") => {
@@ -255,7 +257,7 @@ fn decode_input(value: &Value, stored_state: bool) -> Result<Vec<Message>, Decod
                 };
                 reader.flush_unattached_reasoning();
                 reader.push_non_tool_message(Message {
-                    role: Role::Tool,
+                    role: Role::User,
                     content: vec![ContentBlock::ToolResult(output)],
                 });
             }
@@ -265,7 +267,6 @@ fn decode_input(value: &Value, stored_state: bool) -> Result<Vec<Message>, Decod
                     | "apply_patch_call"
                     | "computer_call"
                     | "image_generation_call" => Role::Assistant,
-                    "computer_call_output" => Role::Tool,
                     _ => Role::User,
                 };
                 let message = Message {
@@ -362,6 +363,7 @@ fn shell_call_output(item: &Map<String, Value>) -> ToolResult {
             text: texts.join("\n"),
         }],
         is_error: Some(is_error),
+        origin: ToolResultOrigin::ResponsesBuiltInTool,
     }
 }
 
@@ -372,6 +374,7 @@ fn apply_patch_call_output(item: &Map<String, Value>) -> ToolResult {
             text: string_field(item, "output"),
         }],
         is_error: Some(item.get("status").and_then(Value::as_str) == Some("failed")),
+        origin: ToolResultOrigin::ResponsesBuiltInTool,
     }
 }
 
@@ -565,6 +568,32 @@ mod tests {
             &stored.messages[0].content[0],
             ContentBlock::ToolResult(result) if result.content == [ContentBlock::Text { text: "null".into() }]
         ));
+    }
+
+    #[test]
+    fn built_in_tool_outputs_become_user_messages_marked_as_built_in() {
+        let messages = decode_items(json!([
+            {"type": "shell_call", "call_id": "s", "action": {"commands": ["make"]}},
+            {"type": "shell_call_output", "call_id": "s", "output": [
+                {"stdout": "", "stderr": "boom", "outcome": {"type": "exit", "exit_code": 1}}
+            ]},
+            {"type": "apply_patch_call_output", "call_id": "p", "status": "completed", "output": "Done"},
+            {"type": "computer_call_output", "call_id": "c", "output": {"type": "input_image"}}
+        ]));
+        let built_in = |tool_call_id: &str, text: &str, is_error: bool| Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult(ToolResult {
+                tool_call_id: tool_call_id.into(),
+                content: vec![ContentBlock::Text { text: text.into() }],
+                is_error: Some(is_error),
+                origin: ToolResultOrigin::ResponsesBuiltInTool,
+            })],
+        };
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[0].role, Role::Assistant);
+        assert_eq!(messages[1], built_in("s", "boom\nreturned non-zero", true));
+        assert_eq!(messages[2], built_in("p", "Done", false));
+        assert_eq!(messages[3].role, Role::User);
     }
 
     #[test]

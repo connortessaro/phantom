@@ -214,7 +214,9 @@ fn decide(settings: &Settings, held_requests: &mut u32, conversation: &Conversat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversation::{ContentBlock, Message, Role, ToolCall, ToolResult};
+    use crate::conversation::{
+        ContentBlock, Message, Role, ToolCall, ToolResult, ToolResultOrigin,
+    };
     use serde_json::json;
 
     const BALANCED: Settings = Settings {
@@ -243,6 +245,7 @@ mod tests {
                     text: text.to_string(),
                 }],
                 is_error: None,
+                origin: ToolResultOrigin::AgentDefinedTool,
             })],
         }
     }
