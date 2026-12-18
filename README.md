@@ -73,7 +73,9 @@ Responses and Anthropic Messages. Pass a session ID to `selectAuto` to keep
 the hold in memory, or use `selectAutoWithHold` to manage the count yourself.
 
 Run `pnpm typecheck` and `pnpm test` to check the Rust workspace and test the
-router and Node bindings. For Rust alone, run `cargo test --locked -p phantom-router`.
+router and Node bindings. For Rust alone, run `rustup toolchain install` once to
+get the Rust that [rust-toolchain.toml](rust-toolchain.toml) names, then
+`cargo test --locked -p phantom-router`.
 
 ## Attribution
 
