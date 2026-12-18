@@ -14,8 +14,10 @@
 // calls (`read_tool_call`, `read_output_is_ignored`, `recent_failures`); each
 // call's kind is decided once, when it is read, instead of twice. Reading the
 // Responses built-in tools' outputs moved to decode/openai_responses.rs. What a
-// web fetch or search tool returns (`FETCH_TOOL_NAMES`) is skipped like what a
-// read returns, so a fetched page that quotes an error does not move up.
+// web fetch or search tool returns (`FETCH_TOOL_NAMES`) goes through the same
+// check as a read's output (`read_output_is_ignored`): a fetched page that
+// quotes an error is skipped, but one that also names a nonzero exit status,
+// such as "exit code 2", counts in full.
 
 //! Tool-result signals read from the conversation history.
 //!

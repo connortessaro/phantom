@@ -7,7 +7,8 @@
 // error.rs (`unsupported_role`). Switchyard's translation policy is fixed here at
 // its default (keep unknown fields, allow lossy conversion, generate missing
 // ids as `sw_00000001`), so the policy type is gone, and so are the lossy
-// diagnostics nothing read.
+// diagnostics nothing read. `unsupported_role` also lists `function`, a role
+// `is_known_role_name` accepts.
 
 //! Turns a request body into a [`Conversation`].
 //!
@@ -70,7 +71,7 @@ fn unsupported_role(path: impl Into<String>, value: &str) -> DecodeError {
         path,
         format!(
             "Invalid value: {value:?}. Supported message roles are \
-             system, developer, user, assistant, tool."
+             system, developer, user, assistant, tool, function."
         ),
     )
 }

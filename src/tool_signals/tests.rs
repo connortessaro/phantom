@@ -1105,3 +1105,13 @@ fn fetched_page_text_does_not_count_as_a_failure() {
         CRITICAL
     );
 }
+
+#[test]
+fn fetched_page_that_names_a_nonzero_exit_status_counts_in_full() {
+    let page = "Traceback (most recent call last):\nError: command failed with exit code 2";
+    let request = call_with_result(call_named("web_fetch"), result_text(page));
+    assert_eq!(
+        ToolSignals::from_conversation(&request, WINDOW).severity,
+        HARD
+    );
+}

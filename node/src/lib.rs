@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Node.js add-on: exposes `phantom_router::Router` to JavaScript as the
-//! class `Router`. routers/phantom/router/index.cjs is its only caller.
+//! class `Router`. `index.cjs` at the repository root is its only caller outside
+//! the tests.
 //!
 //! Calls are synchronous. A route call reads the body, scores it and returns,
 //! with no model call and no waiting, so a thread pool would add nothing.
