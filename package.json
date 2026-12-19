@@ -2,7 +2,7 @@
   "name": "@phantomcodes/phantom-router",
   "version": "0.0.0",
   "private": true,
-  "license": "Apache-2.0",
+  "license": "(MIT AND Apache-2.0)",
   "description": "Select Standard or Frontier from a coding agent's tool history.",
   "type": "module",
   "exports": {

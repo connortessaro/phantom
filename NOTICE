@@ -2,8 +2,7 @@ Switchyard
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
 This product is licensed under the Apache License, Version 2.0 (the "License").
-You may obtain a copy of the License in the LICENSE file at the root of this
-repository, or at:
+You may obtain a copy of the License at:
 
     http://www.apache.org/licenses/LICENSE-2.0
 
@@ -43,7 +42,9 @@ or by reading the LICENSE file inside the corresponding installed distribution.
 Addendum from Phantom
 ================================================================================
 
-This folder holds Phantom's router. Its Rust source files are copied from
+The MIT license covers original PHANTOM code. The Rust files marked
+with NVIDIA's copyright retain the Apache License, Version 2.0.
+PHANTOM copied these files from
 NVIDIA NeMo Switchyard (https://github.com/NVIDIA-NeMo/Switchyard) at commit
 c365efe832822541024704aadf6a0d5c81cc0528 and modified by Phantom. Each copied
 file keeps NVIDIA's copyright line and says what Phantom changed. README.md

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 
 //! Phantom's router: picks Standard or Frontier for one coding-agent request.
 //!

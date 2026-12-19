@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 
 //! The Node.js add-on: exposes `phantom_router::Router` to JavaScript as the
 //! class `Router`. `index.cjs` at the repository root is its only caller outside

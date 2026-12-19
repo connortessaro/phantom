@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 
 const require = createRequire(import.meta.url);
 
 const phantom = require("./index.cjs");
+
+test("the native router ships both licenses and the Switchyard notice", () => {
+  const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
+  const licenses = read("./dist/LICENSE");
+  assert.ok(licenses.includes(read("./LICENSE")));
+  assert.ok(licenses.includes(read("./LICENSE-APACHE")));
+  assert.equal(read("./dist/NOTICE"), read("./NOTICE"));
+});
 
 const SETTINGS ={ confidenceThreshold: 0.5, recentWindow: 3, capableHoldTurns: 2 };
 const body = (messages) => JSON.stringify({ model: "phantom", messages });

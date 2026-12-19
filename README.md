@@ -103,10 +103,13 @@ bindings. For Rust alone, run `rustup toolchain install` once to
 get the Rust that [rust-toolchain.toml](rust-toolchain.toml) names, then
 `cargo test --locked -p phantom-router`.
 
-## Attribution
+## License and attribution
+
+The [MIT license](LICENSE) covers original PHANTOM code, including the Node.js and WebAssembly bindings.
 
 PHANTOM adapts the stage router from [NVIDIA NeMo Switchyard](https://github.com/NVIDIA-NeMo/Switchyard/tree/c365efe832822541024704aadf6a0d5c81cc0528).
-The code uses the [Apache 2.0 license](LICENSE). See [NOTICE](NOTICE) for attribution.
+The files listed below retain NVIDIA's [Apache 2.0 license](LICENSE-APACHE) and [attribution](NOTICE).
+Distribute both licenses and the notice with the compiled router.
 
 | Switchyard file (lines) | Kept here | What was kept |
 | --- | --- | --- |

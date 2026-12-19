@@ -63,7 +63,9 @@ if (process.argv.includes("--test")) {
 cargo(["build", "--locked", "--release", "-p", "phantom-router-node"]);
 const addOn = join(dist, "phantom-router.node");
 replaceFile(join(targetDir, "release", library), addOn);
-for (const name of ["LICENSE", "NOTICE"]) copyFileSync(join(here, name), join(dist, name));
+const licenses = ["LICENSE", "LICENSE-APACHE"].map((name) => readFileSync(join(here, name), "utf8"));
+writeFileSync(join(dist, "LICENSE"), licenses.join("\n"));
+copyFileSync(join(here, "NOTICE"), join(dist, "NOTICE"));
 writeFileSync(
   join(dist, "source.json"),
   JSON.stringify({ version: routerVersion(), platform: process.platform, arch: process.arch }),

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 //! Stateless Chat Completions adapter. Each instance owns one bounded exchange
 //! buffer. The host writes UTF-8 JSON and reads the answer before the next call.
 use crate::{Decision, Format, Router, Settings};

@@ -9,7 +9,7 @@ name = "phantom-router"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.96.1"
-license = "Apache-2.0"
+license = "MIT AND Apache-2.0"
 publish = false
 description = "Picks Standard or Frontier for one coding-agent request from its tool history"
 
