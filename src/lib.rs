@@ -18,12 +18,14 @@
 mod compaction;
 mod conversation;
 mod decode;
+mod recovery;
 mod router;
 mod scoring;
 mod tool_signals;
 
 pub use conversation::Format;
 pub use decode::DecodeError;
+pub use recovery::recommend_recovery;
 pub use router::{ConfidenceThresholdOutOfRange, Decision, RouteError, Router, Settings};
 pub use scoring::{OverrideReason, Signals, Tier};
 pub use tool_signals::Severity;

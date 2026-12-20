@@ -3,10 +3,29 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import router from "./index.cjs";
 import { replayDecisions } from "./replay.mjs";
+import { recommendRecovery } from "./recovery.mjs";
 
 const wasm = readFileSync("target/wasm32-unknown-unknown/release/phantom_router.wasm");
 const { instance } = await WebAssembly.instantiate(wasm);
 const { buffer, memory, route } = instance.exports;
+
+test("offline recovery advice agrees on WebAssembly and Node, including safe fallbacks", () => {
+  const failed = { kind: "validation", checkId: "tests", result: "fail", failureId: "shipping" };
+  const edit = { kind: "edit" };
+  const observations = [];
+  for (const next of [
+    failed, edit, failed, edit, failed, { kind: "validation", checkId: "tests", result: "pass" },
+    { kind: "provider_failure" }, { kind: "dependency" }, { kind: "ambiguous" }, { kind: "malformed" },
+  ]) {
+    observations.push({ ...next, stepId: String(observations.length) });
+    const input = Buffer.from(JSON.stringify(observations));
+    new Uint8Array(memory.buffer, buffer(), input.length).set(input);
+    const size = instance.exports.recommend_recovery(input.length);
+    const actual = JSON.parse(Buffer.from(memory.buffer, buffer(), size).toString());
+    assert.deepEqual(actual, recommendRecovery(observations));
+  }
+  assert.equal(instance.exports.recommend_recovery(262145), 0);
+});
 
 for (const [preset, settings] of Object.entries(router.presets())) {
   test("WebAssembly matches native decisions on " + preset, async () => {

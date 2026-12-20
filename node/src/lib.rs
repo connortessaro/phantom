@@ -170,3 +170,12 @@ fn without_panics<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
 fn as_written(value: f32) -> f64 {
     value.to_string().parse().unwrap_or(f64::from(value))
 }
+
+#[napi]
+pub fn recommend_recovery(observations_json: String) -> Result<String> {
+    without_panics(|| {
+        Ok(phantom_router::recommend_recovery(
+            observations_json.as_bytes(),
+        ))
+    })
+}

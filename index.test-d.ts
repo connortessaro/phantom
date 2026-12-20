@@ -2,6 +2,7 @@
 // nothing in it runs, so each function only has to compile.
 import type { Decision, DecisionWithHold, OverrideReason, Score, Signals, Tier } from "@phantomcodes/phantom-router";
 import { scoreAuto, selectAuto, selectAutoWithHold } from "@phantomcodes/phantom-router";
+import type { RecoveryObservation, recommendRecovery } from "./recovery.mjs";
 
 /** True when the two types are the same, not just assignable one way. */
 type Equal<Left, Right> =
@@ -9,6 +10,8 @@ type Equal<Left, Right> =
 type Expect<Condition extends true> = Condition;
 
 export type EachCallAnswersWithItsUnion = [
+  Expect<Equal<Extract<ReturnType<typeof recommendRecovery>, { action: "switch" }>["reason"], "stalled_validation">>,
+  Expect<Equal<Extract<RecoveryObservation, { result: "fail" }>["failureId"], string>>,
   Expect<Equal<Awaited<ReturnType<typeof selectAuto>>, Decision>>,
   Expect<Equal<Awaited<ReturnType<typeof selectAutoWithHold>>, DecisionWithHold>>,
   Expect<Equal<Awaited<ReturnType<typeof scoreAuto>>, Score>>,

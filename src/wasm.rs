@@ -66,3 +66,14 @@ pub extern "C" fn route(
     buf[..output.len()].copy_from_slice(output.as_bytes());
     output.len()
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn recommend_recovery(size: usize) -> usize {
+    let mut buf = BUFFER.lock().unwrap();
+    let Some(input) = buf.get(..size) else {
+        return 0;
+    };
+    let output = crate::recommend_recovery(input);
+    buf[..output.len()].copy_from_slice(output.as_bytes());
+    output.len()
+}
