@@ -142,7 +142,7 @@ impl From<Decision> for RouteDecision {
             confidence,
             threshold,
             signals: signals.map(|signals| RouteSignals {
-                severity: as_written(signals.severity.weight()),
+                severity: signals.severity.reported_weight(),
                 spinning: signals.spinning,
                 exploring: signals.exploring,
                 production_intensity: signals.production_intensity,
@@ -163,12 +163,6 @@ fn without_panics<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
             "Phantom's router panicked: {message}"
         )))
     })
-}
-
-/// The shortest decimal that reads back as `value`: the `f32` 0.3 widens to
-/// 0.30000001 as an `f64`, and JavaScript gets 0.3.
-fn as_written(value: f32) -> f64 {
-    value.to_string().parse().unwrap_or(f64::from(value))
 }
 
 #[napi]

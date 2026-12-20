@@ -10,6 +10,38 @@ const phantom = require("./index.cjs");
 const SETTINGS ={ confidenceThreshold: 0.5, recentWindow: 3, capableHoldTurns: 2 };
 const body = (messages) => JSON.stringify({ model: "phantom", messages });
 
+test("TypeScript failures agree across formats, locations, exit wrappers and error flags", async () => {
+  const diagnostic = "quote.ts(3,28): error TS2322: Type 'string' is not assignable to type 'number'.";
+  const moved = diagnostic.replace("(3,28):", ":4:5 -");
+  const other = "rates.ts(1,7): error TS2304: Cannot find name 'fee'.";
+  const formats = {
+    openai_chat: (id, output, error, name) => [
+      { role:"assistant", content:null, tool_calls:[{ id, type:"function", function:{ name, arguments:'{"command":"tsc"}' } }] },
+      { role:"tool", tool_call_id:id, content:output, ...(error && { is_error:true }) },
+    ],
+    openai_responses: (id, output, error, name) => [
+      { type:"function_call", name, call_id:id, arguments:'{"command":"tsc"}' },
+      { type:"function_call_output", call_id:id, output },
+    ],
+    anthropic_messages: (id, output, error, name) => [
+      { role:"assistant", content:[{ type:"tool_use", name, id, input:{command:"tsc"} }] },
+      { role:"user", content:[{ type:"tool_result", tool_use_id:id, content:output, is_error:error }] },
+    ],
+  };
+  for (const [format, call] of Object.entries(formats)) {
+    const pick = (first, second, name = "bash") => phantom.selectAutoWithHold([
+      ...call("one", first, false, name), ...(second ? call("two", second, true, name) : []),
+    ], format, 0, "balanced");
+    assert.equal((await pick(diagnostic)).signals.severity, 0.7, format);
+    assert.equal((await pick(diagnostic, moved + "\nExit code: 2")).override, "repeated_failure", format);
+    assert.equal((await pick(diagnostic + "\n" + other, other + "\n" + moved)).override, "repeated_failure", format);
+    assert.equal((await pick(diagnostic + "\n" + other, moved)).tier, "standard", format);
+    assert.equal((await pick(diagnostic, diagnostic.replace("2322","2304"))).tier, "standard", format);
+    assert.equal((await pick(diagnostic, null, "read")).signals.severity, 0, format);
+    assert.equal((await pick("See the error TS2322: Type mismatch")).signals.severity, 0, format);
+  }
+});
+
 test("a panic in the router reaches JavaScript as an Error, and the process carries on", () => {
   const { Router } = require("./dist/panic-for-tests.node");
   const router = new Router(SETTINGS);

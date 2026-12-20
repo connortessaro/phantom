@@ -58,7 +58,7 @@ pub extern "C" fn route(
         "score": confidence, "threshold": threshold,
         "override": override_reason.map(|r| r.as_str()),
         "signals": signals.map(|s| json!({
-            "severity": s.severity.weight(), "spinning": s.spinning,
+            "severity": s.severity.reported_weight(), "spinning": s.spinning,
             "exploring": s.exploring, "productionIntensity": s.production_intensity
         }))
     })

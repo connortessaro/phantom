@@ -15,7 +15,9 @@
 //! [`failure_fingerprint`] reduces a failure to a form that matches when the
 //! same failure comes back.
 
+use regex::Regex;
 use serde_json::Value;
+use std::sync::LazyLock;
 
 /// How badly a tool result failed. Each variant is worse than the one before,
 /// and the worst result among the newest few sets a request's severity.
@@ -33,6 +35,10 @@ impl Severity {
     /// are `f32`, so read as `f64` they keep the `f32` rounding: 0.7 reads as
     /// 0.699999988.
     pub fn weight(self) -> f32 {
+        self.reported_weight() as f32
+    }
+
+    pub fn reported_weight(self) -> f64 {
         match self {
             Self::NoFailure => 0.0,
             Self::Soft => 0.3,
@@ -195,9 +201,6 @@ pub(super) fn worst_severity(kinds: &[ErrorKind]) -> Severity {
         .unwrap_or_default()
 }
 
-/// A failure reduced to its kinds of error and its first diagnostic line, with
-/// paths and numbers blanked out, so that the same failure matches when it
-/// comes back.
 #[derive(Debug, Eq, PartialEq)]
 pub(super) struct FailureFingerprint {
     kinds: Vec<ErrorKind>,
@@ -207,12 +210,23 @@ pub(super) struct FailureFingerprint {
 /// The fingerprint of a hard failure, or of any result the tool marked as an
 /// error. Other results have none.
 pub(super) fn failure_fingerprint(text: &str, is_error: bool) -> Option<FailureFingerprint> {
-    let kinds = error_kinds_in(text);
+    let mut kinds = error_kinds_in(text);
     if worst_severity(&kinds) < Severity::Hard && !is_error {
         return None;
     }
 
     let lower = text.to_lowercase();
+    if kinds.contains(&ErrorKind::CompileError) {
+        let mut errors: Vec<_> = lower.lines().filter_map(typescript_diagnostic).collect();
+        if !errors.is_empty() {
+            errors.sort_unstable();
+            kinds.retain(|kind| !matches!(kind, ErrorKind::NonzeroExit | ErrorKind::ToolError));
+            return Some(FailureFingerprint {
+                kinds,
+                diagnostic: errors.join("\n"),
+            });
+        }
+    }
     let diagnostic = lower
         .lines()
         .find(|line| is_failure_diagnostic(line))
@@ -268,6 +282,18 @@ fn normalize_failure_text(text: &str) -> String {
     normalized.chars().take(240).collect()
 }
 
+fn typescript_diagnostic(line: &str) -> Option<String> {
+    if !line.contains("error ts") {
+        return None;
+    }
+    static DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(.+?\.[cm]?[jt]sx?)(?:\([0-9]+,[0-9]+\):|:[0-9]+:[0-9]+\s+-)\s*error (ts[0-9]{4,5}:.+)$")
+            .expect("valid TypeScript diagnostic pattern")
+    });
+    let parts = DIAGNOSTIC.captures(line.trim())?;
+    Some(format!("{} {}", &parts[1], &parts[2]))
+}
+
 fn has_compiler_diagnostic(lower: &str) -> bool {
     lower.lines().any(|line| {
         let line = line.trim_start();
@@ -279,6 +305,9 @@ fn has_compiler_diagnostic(lower: &str) -> bool {
             return true;
         }
 
+        if typescript_diagnostic(line).is_some() {
+            return true;
+        }
         let Some(rest) = line.strip_prefix("error[e") else {
             return false;
         };

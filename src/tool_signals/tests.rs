@@ -1329,6 +1329,21 @@ fn fetched_page_that_names_a_nonzero_exit_status_counts_in_full() {
 
 proptest! {
     #[test]
+    fn typescript_fingerprints_preserve_codes_and_multiplicity_across_locations(
+        code in 1000u32..9999,
+        row in 1u32..=9999,
+        column in 1u32..=9999,
+    ) {
+        let first = format!("file.ts({row},{column}): error TS{code}: incompatible types");
+        let moved = format!("file.ts:1:1 - error TS{code}: incompatible types\nExit code: 2");
+        let changed = format!("file.ts({row},{column}): error TS{}: incompatible types", code + 1);
+        let fingerprint = |s: &str| failure_fingerprint(s, false).unwrap();
+        prop_assert_eq!(fingerprint(&first), fingerprint(&moved));
+        prop_assert_ne!(fingerprint(&first), fingerprint(&changed));
+        prop_assert_ne!(fingerprint(&first), fingerprint(&format!("{first}\n{first}")));
+    }
+
+    #[test]
     fn a_namespaced_tool_name_splits_back_into_its_tool_and_namespace(
         namespace in "(?s).{1,16}",
         tool in "(?s).{1,16}",
