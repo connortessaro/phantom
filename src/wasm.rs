@@ -69,11 +69,20 @@ pub extern "C" fn route(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn recommend_recovery(size: usize) -> usize {
+    exchange(size, crate::recommend_recovery)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn history_shadow(size: usize) -> usize {
+    exchange(size, crate::history_shadow)
+}
+
+fn exchange(size: usize, advise: fn(&[u8]) -> String) -> usize {
     let mut buf = BUFFER.lock().unwrap();
     let Some(input) = buf.get(..size) else {
         return 0;
     };
-    let output = crate::recommend_recovery(input);
+    let output = advise(input);
     buf[..output.len()].copy_from_slice(output.as_bytes());
     output.len()
 }

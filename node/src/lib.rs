@@ -117,7 +117,8 @@ fn read_request(format: &str, body_json: &str) -> Result<(Format, serde_json::Va
     }
     let format = Format::from_name(format)
         .ok_or_else(|| Error::from_reason(format!("Unknown request format {format:?}")))?;
-    let body = serde_json::from_str(body_json).map_err(|error| Error::from_reason(error.to_string()))?;
+    let body =
+        serde_json::from_str(body_json).map_err(|error| Error::from_reason(error.to_string()))?;
     Ok((format, body))
 }
 
@@ -163,6 +164,11 @@ fn without_panics<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
             "Phantom's router panicked: {message}"
         )))
     })
+}
+
+#[napi]
+pub fn history_shadow(evidence_json: String) -> Result<String> {
+    without_panics(|| Ok(phantom_router::history_shadow(evidence_json.as_bytes())))
 }
 
 #[napi]

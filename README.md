@@ -124,6 +124,29 @@ The code uses the [Apache 2.0 license](LICENSE). See [NOTICE](NOTICE) for attrib
 Each copied file keeps NVIDIA's copyright line and says at its top what
 Phantom changed.
 
+### Compare project history offline
+
+The experimental [historyShadow](history-shadow.mjs) function returns a suggestion for
+comparison with a recorded choice. It never changes a routing session or calls a provider.
+Use one project, model pair, harness version and verifier scope at a time. Count each
+previous assignment once. Keep pending or interrupted work in the missing count.
+
+Pass six integers in order. The WebAssembly export `history_shadow` reads the same JSON array.
+
+| Field | Values |
+| --- | --- |
+| Version | 1 |
+| Eligible tiers | 0, 1 or 2 after applying user choices and limits |
+| Graded | Previous completed assignments with a verified pass or fail |
+| Missing | Previous assignments without a conclusive outcome |
+| Latest graded tier | 0 for none, 1 for Standard, 2 for Frontier |
+| Latest grade | 0 for none, 1 for pass, 2 for fail |
+
+For example, `[1, 2, 3, 0, 1, 2]` suggests Frontier after a failed Standard task.
+With fewer than three grades, any missing outcomes or fewer than two eligible tiers,
+the function returns a null tier. It also abstains on malformed input. Compare an
+outcome with the suggested tier only when that tier actually did the work.
+
 ### Run the same router in WebAssembly
 
 Install the pinned Rust toolchain and run these commands after the native build.

@@ -4,10 +4,27 @@ import { test } from "node:test";
 import router from "./index.cjs";
 import { replayDecisions } from "./replay.mjs";
 import { recommendRecovery } from "./recovery.mjs";
+import { historyShadow } from "./history-shadow.mjs";
 
 const wasm = readFileSync("target/wasm32-unknown-unknown/release/phantom_router.wasm");
 const { instance } = await WebAssembly.instantiate(wasm);
 const { buffer, memory, route } = instance.exports;
+
+test("history advice and abstention agree without using the routing session", () => {
+  const decide = instance.exports.history_shadow;
+  assert.equal(decide(262145),0);
+  for (const version of [0,1,2]) for (const eligible of [0,1,2,3])
+    for (const graded of [0,1,2,3,4,0xffffffff]) for (const missing of [0,1,0xffffffff])
+      for (const tier of [0,1,2,3]) for (const grade of [0,1,2,3]) {
+        const fields = [version,eligible,graded,missing,tier,grade];
+        const bytes = Buffer.from(JSON.stringify(fields));
+        new Uint8Array(memory.buffer,buffer(),bytes.length).set(bytes);
+        const length = decide(bytes.length);
+        assert(length>0 && length<128);
+        const result = JSON.parse(Buffer.from(memory.buffer,buffer(),length).toString());
+        assert.deepEqual(result,historyShadow(fields));
+      }
+});
 
 test("offline recovery advice agrees on WebAssembly and Node, including safe fallbacks", () => {
   const failed = { kind: "validation", checkId: "tests", result: "fail", failureId: "shipping" };
