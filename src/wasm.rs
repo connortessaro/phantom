@@ -58,11 +58,31 @@ pub extern "C" fn route(
         "score": confidence, "threshold": threshold,
         "override": override_reason.map(|r| r.as_str()),
         "signals": signals.map(|s| json!({
-            "severity": s.severity.weight(), "spinning": s.spinning,
+            "severity": s.severity.reported_weight(), "spinning": s.spinning,
             "exploring": s.exploring, "productionIntensity": s.production_intensity
         }))
     })
     .to_string();
+    buf[..output.len()].copy_from_slice(output.as_bytes());
+    output.len()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn recommend_recovery(size: usize) -> usize {
+    exchange(size, crate::recommend_recovery)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn history_shadow(size: usize) -> usize {
+    exchange(size, crate::history_shadow)
+}
+
+fn exchange(size: usize, advise: fn(&[u8]) -> String) -> usize {
+    let mut buf = BUFFER.lock().unwrap();
+    let Some(input) = buf.get(..size) else {
+        return 0;
+    };
+    let output = advise(input);
     buf[..output.len()].copy_from_slice(output.as_bytes());
     output.len()
 }

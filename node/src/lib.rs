@@ -117,7 +117,8 @@ fn read_request(format: &str, body_json: &str) -> Result<(Format, serde_json::Va
     }
     let format = Format::from_name(format)
         .ok_or_else(|| Error::from_reason(format!("Unknown request format {format:?}")))?;
-    let body = serde_json::from_str(body_json).map_err(|error| Error::from_reason(error.to_string()))?;
+    let body =
+        serde_json::from_str(body_json).map_err(|error| Error::from_reason(error.to_string()))?;
     Ok((format, body))
 }
 
@@ -142,7 +143,7 @@ impl From<Decision> for RouteDecision {
             confidence,
             threshold,
             signals: signals.map(|signals| RouteSignals {
-                severity: as_written(signals.severity.weight()),
+                severity: signals.severity.reported_weight(),
                 spinning: signals.spinning,
                 exploring: signals.exploring,
                 production_intensity: signals.production_intensity,
@@ -165,8 +166,16 @@ fn without_panics<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
     })
 }
 
-/// The shortest decimal that reads back as `value`: the `f32` 0.3 widens to
-/// 0.30000001 as an `f64`, and JavaScript gets 0.3.
-fn as_written(value: f32) -> f64 {
-    value.to_string().parse().unwrap_or(f64::from(value))
+#[napi]
+pub fn history_shadow(evidence_json: String) -> Result<String> {
+    without_panics(|| Ok(phantom_router::history_shadow(evidence_json.as_bytes())))
+}
+
+#[napi]
+pub fn recommend_recovery(observations_json: String) -> Result<String> {
+    without_panics(|| {
+        Ok(phantom_router::recommend_recovery(
+            observations_json.as_bytes(),
+        ))
+    })
 }
